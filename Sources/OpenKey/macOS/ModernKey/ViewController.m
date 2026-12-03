@@ -73,9 +73,12 @@ extern int vPerformLayoutCompat;
         tabButtonBackgroundRect = NSUnionRect(tabButtonBackgroundRect, button.frame);
     }
     tabButtonBackgroundRect = NSInsetRect(tabButtonBackgroundRect, -2, -2);
-    tabButtonBackground = [[NSView alloc] initWithFrame:tabButtonBackgroundRect];
-    [tabButtonBackground setWantsLayer:YES];
-    tabButtonBackground.layer.backgroundColor = [[NSColor windowBackgroundColor] CGColor];
+    NSBox *tabBgBox = [[NSBox alloc] initWithFrame:tabButtonBackgroundRect];
+    tabBgBox.boxType = NSBoxCustom;
+    tabBgBox.borderWidth = 0.0;
+    tabBgBox.fillColor = [NSColor windowBackgroundColor];
+    tabBgBox.titlePosition = NSNoTitle;
+    tabButtonBackground = tabBgBox;
     [self.view addSubview:tabButtonBackground];
     tabViewRect = self.tabviewPrimary.frame;
     for (NSBox* b in tabviews) {
@@ -391,10 +394,14 @@ extern int vPerformLayoutCompat;
     }
     
     NSInteger intInputType = [[NSUserDefaults standardUserDefaults] integerForKey:@"InputType"];
-    [self.popupInputType selectItemAtIndex:intInputType];
+    if (intInputType >= 0 && intInputType < [self.popupInputType numberOfItems]) {
+        [self.popupInputType selectItemAtIndex:intInputType];
+    }
     
     NSInteger intCodeTable = [[NSUserDefaults standardUserDefaults] integerForKey:@"CodeTable"];
-    [self.popupCode selectItemAtIndex:intCodeTable];
+    if (intCodeTable >= 0 && intCodeTable < [self.popupCode numberOfItems]) {
+        [self.popupCode selectItemAtIndex:intCodeTable];
+    }
     
     //option
     NSInteger showui = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShowUIOnStartup"];

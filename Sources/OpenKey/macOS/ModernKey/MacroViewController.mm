@@ -7,6 +7,7 @@
 //
 
 #import "MacroViewController.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "Engine.h"
 
 #define MACRO_ADD_TEXT @"Thêm"
@@ -17,9 +18,9 @@
 @end
 
 @implementation MacroViewController{
-    vector<vector<Uint32>> keys;
-    vector<string> macroText;
-    vector<string> macroContent;
+    vector<vector<Uint32>> _macroKeys;
+    vector<string> _macroTexts;
+    vector<string> _macroContents;
 }
 
 - (void)viewDidLoad {
@@ -33,11 +34,11 @@
     self.AutoCapsMacro.state = vAutoCapsMacro ? NSControlStateValueOn : NSControlStateValueOff;
     
     //load data
-    getAllMacro(keys, macroText, macroContent);
+    getAllMacro(_macroKeys, _macroTexts, _macroContents);
 }
 
 -(void)saveAndReload {
-    getAllMacro(keys, macroText, macroContent);
+    getAllMacro(_macroKeys, _macroTexts, _macroContents);
     [self.tableView reloadData];
     
     vector<Byte> macroData;
@@ -84,21 +85,24 @@
     [openPanel setCanChooseFiles:YES];
     [openPanel setAllowsMultipleSelection:NO];
     [openPanel setCanChooseDirectories:NO];
-    [openPanel setAllowedFileTypes:[NSArray arrayWithObjects:@"txt", nil]];
+    openPanel.allowedContentTypes = @[UTTypePlainText];
     [openPanel setExtensionHidden:NO];
     [openPanel setNameFieldStringValue:@"OpenKeyMacro"];
     [openPanel makeKeyAndOrderFront:nil];
     [openPanel setLevel:NSStatusWindowLevel];
-    if ([openPanel runModal] == NSModalResponseOK ) {
+    if ([openPanel runModal] == NSModalResponseOK && openPanel.URL.path != nil) {
+        NSString *selectedPath = openPanel.URL.path;
         NSAlert* alert = [[NSAlert alloc] init];
         [alert setInformativeText:@"Bạn có muốn giữ lại các dữ liệu hiện tại không?"];
         [alert addButtonWithTitle:@"Có"];
         [alert addButtonWithTitle:@"Không"];
         [alert setMessageText:@"Dữ liệu gõ tắt"];
-        [alert setAlertStyle:NSCriticalAlertStyle];
+        [alert setAlertStyle:NSAlertStyleCritical];
         [alert beginSheetModalForWindow:self.view.window completionHandler:^(NSModalResponse returnCode) {
-            readFromFile(openPanel.URL.path.UTF8String, returnCode == 1000);
-            [self saveAndReload];
+            if (selectedPath.UTF8String != NULL) {
+                readFromFile(selectedPath.UTF8String, returnCode == NSAlertFirstButtonReturn);
+                [self saveAndReload];
+            }
         }];
     }
 }
@@ -108,10 +112,10 @@
     savePanel.canCreateDirectories = YES;
     [savePanel setMessage:@"Chọn nơi lưu dữ liệu gõ tắt"];
     [savePanel setTitle:@"Chọn nơi lưu dữ liệu gõ tắt"];
-    [savePanel setAllowedFileTypes:[NSArray arrayWithObjects:@"txt", nil]];
+    savePanel.allowedContentTypes = @[UTTypePlainText];
     [savePanel setExtensionHidden:NO];
     [savePanel setNameFieldStringValue:@"OpenKeyMacro"];
-    if ([savePanel runModal] == NSModalResponseOK) {
+    if ([savePanel runModal] == NSModalResponseOK && savePanel.URL.path.UTF8String != NULL) {
         saveToFile(savePanel.URL.path.UTF8String);
     }
 }
@@ -121,7 +125,7 @@
     [alert setInformativeText:msg];
     [alert addButtonWithTitle:@"OK"];
     [alert setMessageText:@"Gõ tắt"];
-    [alert setAlertStyle:NSCriticalAlertStyle];
+    [alert setAlertStyle:NSAlertStyleCritical];
     [alert beginSheetModalForWindow:self.view.window completionHandler:^(NSModalResponse returnCode) {
         
     }];
@@ -147,27 +151,37 @@
 
 #pragma mark TableView
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
-    return keys.size();
+    return (NSInteger)_macroKeys.size();
 }
 
 - (nullable NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(nullable NSTableColumn *)tableColumn row:(NSInteger)row {
+    if (row < 0 || (size_t)row >= _macroTexts.size() || (size_t)row >= _macroContents.size()) {
+        return nil;
+    }
     NSString* cellId;
     NSTableCellView* v = nil;
     if (tableColumn == tableView.tableColumns[0]) {
         cellId = @"MacroCell";
         v = [tableView makeViewWithIdentifier:cellId owner:self];
-        [v.textField setStringValue:[NSString stringWithUTF8String:macroText[row].c_str()]];
+        NSString *str = [NSString stringWithUTF8String:_macroTexts[row].c_str()];
+        [v.textField setStringValue:(str != nil ? str : @"")];
     } else if (tableColumn == tableView.tableColumns[1]) {
         cellId = @"ContentCell";
         v = [tableView makeViewWithIdentifier:cellId owner:self];
-        [v.textField setStringValue:[NSString stringWithUTF8String:macroContent[row].c_str()]];
+        NSString *str = [NSString stringWithUTF8String:_macroContents[row].c_str()];
+        [v.textField setStringValue:(str != nil ? str : @"")];
     }
     return v;
 }
 
 - (BOOL)tableView:(NSTableView *)tableView shouldSelectRow:(NSInteger)row {
-    [self.macroName setStringValue:[NSString stringWithUTF8String:macroText[row].c_str()]];
-    [self.macroContent setStringValue:[NSString stringWithUTF8String:macroContent[row].c_str()]];
+    if (row < 0 || (size_t)row >= _macroTexts.size() || (size_t)row >= _macroContents.size()) {
+        return NO;
+    }
+    NSString *nameStr = [NSString stringWithUTF8String:_macroTexts[row].c_str()];
+    NSString *contentStr = [NSString stringWithUTF8String:_macroContents[row].c_str()];
+    [self.macroName setStringValue:(nameStr != nil ? nameStr : @"")];
+    [self.macroContent setStringValue:(contentStr != nil ? contentStr : @"")];
     [self.buttonAdd setTitle:MACRO_EDIT_TEXT];
     return YES;
 }

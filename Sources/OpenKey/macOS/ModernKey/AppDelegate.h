@@ -14,12 +14,14 @@
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 
 -(void)onImputMethodChanged:(BOOL)willNotify;
+-(void)setInputMethod:(int)language notify:(BOOL)willNotify;
 -(void)onInputMethodSelected;
 
 -(void)askPermission;
 
 -(void)onInputTypeSelectedIndex:(int)index;
 -(void)onCodeTableChanged:(int)index;
+-(void)setCodeTable:(int)index notify:(BOOL)willNotify;
 
 -(void)setRunOnStartup:(BOOL)val;
 -(void)loadDefaultConfig;

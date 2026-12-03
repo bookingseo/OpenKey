@@ -41,7 +41,17 @@
         NSString* path = [[NSBundle mainBundle] bundlePath];
         for (int i = 0; i < 4; i++)
             path = [path stringByDeletingLastPathComponent];
-        [[NSWorkspace sharedWorkspace] launchApplication:path];
+        NSURL *appURL = [NSURL fileURLWithPath:path];
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:appURL
+                                              configuration:config
+                                          completionHandler:^(NSRunningApplication * _Nullable app, NSError * _Nullable error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp terminate:nil];
+            });
+        }];
+    } else {
+        [NSApp terminate:nil];
     }
 }
 

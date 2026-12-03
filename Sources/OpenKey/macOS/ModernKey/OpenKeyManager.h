@@ -17,6 +17,10 @@ typedef void (^CheckNewVersionCallback)(void);
 +(BOOL)isInited;
 +(BOOL)initEventTap;
 +(BOOL)stopEventTap;
++(void)reenableEventTap;
++(void)ensureEventTapActive;
++(BOOL)isEventTapEnabled;
++(BOOL)isUsingAnnotatedTap;
 
 +(NSArray*)getTableCodes;
 

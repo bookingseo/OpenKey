@@ -89,26 +89,110 @@ extern bool convertToolDontAlertWhenCompleted;
     NSMenuItem* mnuVietnameseLocaleCP1258;
     
     NSMenuItem* mnuQuickConvert;
+    NSTimer* _permissionPollTimer;
+    BOOL _hasCompletedStartup;
+}
+
+-(void)completeStartupAfterPermission {
+    if (_hasCompletedStartup) {
+        return;
+    }
+    _hasCompletedStartup = YES;
+
+    if (_permissionPollTimer != nil) {
+        [_permissionPollTimer invalidate];
+        _permissionPollTimer = nil;
+    }
+
+    vShowIconOnDock = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"vShowIconOnDock"];
+    if (vShowIconOnDock)
+        [NSApp setActivationPolicy: NSApplicationActivationPolicyRegular];
+
+    if (statusItem == nil) {
+        [self createStatusBarMenu];
+    }
+    
+    //load default config if is first launch
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"NonFirstTime"] == 0) {
+        [self loadDefaultConfig];
+    }
+    [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"NonFirstTime"];
+
+    //init
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![OpenKeyManager initEventTap]) {
+            [self onControlPanelSelected];
+        } else {
+            NSInteger showui = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShowUIOnStartup"];
+            if (showui == 1) {
+                [self onControlPanelSelected];
+            }
+        }
+        [self setQuickConvertString];
+    });
+    
+    //check update if enable
+    NSInteger dontCheckUpdate = [[NSUserDefaults standardUserDefaults] integerForKey:@"DontCheckUpdate"];
+    if (!dontCheckUpdate)
+        [OpenKeyManager checkNewVersion:nil callbackFunc:nil];
+    
+    //correct run on startup
+    NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
+    [appDelegate setRunOnStartup:val];
+}
+
+-(void)startWaitingForPermission {
+    if (_permissionPollTimer != nil) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    _permissionPollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                           repeats:YES
+                                                             block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            [timer invalidate];
+            return;
+        }
+        if (MJAccessibilityIsEnabled()) {
+            [strongSelf completeStartupAfterPermission];
+        }
+    }];
 }
 
 -(void)askPermission {
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText: [NSString stringWithFormat:@"OpenKey cần bạn cấp quyền để có thể hoạt động!"]];
-    [alert setInformativeText:@"Vui lòng chạy lại ứng dụng sau khi cấp quyền."];
+    if (statusItem == nil) {
+        [self createStatusBarMenu];
+    }
+    [self startWaitingForPermission];
 
-    [alert addButtonWithTitle:@"Không"];
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    }
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:@"OpenKey cần quyền Trợ năng (Accessibility) để hoạt động!"];
+    [alert setInformativeText:@"Bấm 'Cấp quyền' để mở System Settings → Privacy & Security → Accessibility và bật OpenKey.\n\nLưu ý: Nếu danh sách đã có OpenKey bản cũ đang bật, hãy xóa mục cũ (nút '-') rồi thêm lại bản mới (nút '+'). OpenKey sẽ tự động kích hoạt ngay sau khi bạn bật quyền."];
+
     [alert addButtonWithTitle:@"Cấp quyền"];
+    [alert addButtonWithTitle:@"Để sau"];
+    [alert addButtonWithTitle:@"Thoát"];
 
     [alert.window makeKeyAndOrderFront:nil];
     [alert.window setLevel:NSStatusWindowLevel];
 
     NSModalResponse res = [alert runModal];
 
-    if (res == 1001) {
+    if (res == NSAlertFirstButtonReturn) {
         MJAccessibilityOpenPanel();
+    } else if (res == NSAlertThirdButtonReturn) {
+        [NSApp terminate:0];
     }
-
-    [NSApp terminate:0];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
@@ -145,48 +229,13 @@ extern bool convertToolDontAlertWhenCompleted;
         return;
     }
     
-    // check if user granted Accessabilty permission
+    // check if user granted Accessibility permission
     if (!MJAccessibilityIsEnabled()) {
         [self askPermission];
         return;
     }
     
-    vShowIconOnDock = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"vShowIconOnDock"];
-    if (vShowIconOnDock)
-        [NSApp setActivationPolicy: NSApplicationActivationPolicyRegular];
-    
-    if (vSwitchKeyStatus & 0x8000)
-        NSBeep();
-
-    [self createStatusBarMenu];
-    
-    //init
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (![OpenKeyManager initEventTap]) {
-            [self onControlPanelSelected];
-        } else {
-            NSInteger showui = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShowUIOnStartup"];
-            if (showui == 1) {
-                [self onControlPanelSelected];
-            }
-        }
-        [self setQuickConvertString];
-    });
-    
-    //load default config if is first launch
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"NonFirstTime"] == 0) {
-        [self loadDefaultConfig];
-    }
-    [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"NonFirstTime"];
-    
-    //check update if enable
-    NSInteger dontCheckUpdate = [[NSUserDefaults standardUserDefaults] integerForKey:@"DontCheckUpdate"];
-    if (!dontCheckUpdate)
-        [OpenKeyManager checkNewVersion:nil callbackFunc:nil];
-    
-    //correct run on startup
-    NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
-    [appDelegate setRunOnStartup:val];
+    [self completeStartupAfterPermission];
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
@@ -195,7 +244,11 @@ extern bool convertToolDontAlertWhenCompleted;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)aNotification {
-    // Insert code here to tear down your application
+    if (_permissionPollTimer != nil) {
+        [_permissionPollTimer invalidate];
+        _permissionPollTimer = nil;
+    }
+    [OpenKeyManager stopEventTap];
 }
 
 -(void) createStatusBarMenu {
@@ -291,37 +344,56 @@ extern bool convertToolDontAlertWhenCompleted;
     vFreeMark = 0; [[NSUserDefaults standardUserDefaults] setInteger:vFreeMark forKey:@"FreeMark"];
     vCheckSpelling = 1; [[NSUserDefaults standardUserDefaults] setInteger:vCheckSpelling forKey:@"Spelling"];
     vCodeTable = 0; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"CodeTable"];
-    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"SwitchKeyStatus"];
+    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vSwitchKeyStatus forKey:@"SwitchKeyStatus"];
     vQuickTelex = 0; [[NSUserDefaults standardUserDefaults] setInteger:vQuickTelex forKey:@"QuickTelex"];
     vUseModernOrthography = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseModernOrthography forKey:@"ModernOrthography"];
     vRestoreIfWrongSpelling = 0; [[NSUserDefaults standardUserDefaults] setInteger:vRestoreIfWrongSpelling forKey:@"RestoreIfInvalidWord"];
     vFixRecommendBrowser = 1; [[NSUserDefaults standardUserDefaults] setInteger:vFixRecommendBrowser forKey:@"FixRecommendBrowser"];
     vUseMacro = 1; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacro forKey:@"UseMacro"];
     vUseMacroInEnglishMode = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"UseMacroInEnglishMode"];
-    vSendKeyStepByStep = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"SendKeyStepByStep"];
-    vUseSmartSwitchKey = 1;[[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
-    vUpperCaseFirstChar = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUpperCaseFirstChar forKey:@"UpperCaseFirstChar"];
-    vTempOffSpelling = 0;[[NSUserDefaults standardUserDefaults] setInteger:vTempOffSpelling forKey:@"vTempOffSpelling"];
-    vAllowConsonantZFWJ = 0;[[NSUserDefaults standardUserDefaults] setInteger:vAllowConsonantZFWJ forKey:@"vAllowConsonantZFWJ"];
-    vQuickStartConsonant = 0;[[NSUserDefaults standardUserDefaults] setInteger:vQuickStartConsonant forKey:@"vQuickStartConsonant"];
-    vQuickEndConsonant = 0;[[NSUserDefaults standardUserDefaults] setInteger:vQuickEndConsonant forKey:@"vQuickEndConsonant"];
-    vRememberCode = 1;[[NSUserDefaults standardUserDefaults] setInteger:vRememberCode forKey:@"vRememberCode"];
-    vOtherLanguage = 1;[[NSUserDefaults standardUserDefaults] setInteger:vOtherLanguage forKey:@"vOtherLanguage"];
-    vTempOffOpenKey = 0;[[NSUserDefaults standardUserDefaults] setInteger:vTempOffOpenKey forKey:@"vTempOffOpenKey"];
-    vShowIconOnDock = 0;[[NSUserDefaults standardUserDefaults] setInteger:vShowIconOnDock forKey:@"vShowIconOnDock"];
-    vFixChromiumBrowser = 0;[[NSUserDefaults standardUserDefaults] setInteger:vFixChromiumBrowser forKey:@"vFixChromiumBrowser"];
-    vPerformLayoutCompat = 0;[[NSUserDefaults standardUserDefaults] setInteger:vPerformLayoutCompat forKey:@"vPerformLayoutCompat"];
+    vAutoCapsMacro = 0; [[NSUserDefaults standardUserDefaults] setInteger:vAutoCapsMacro forKey:@"vAutoCapsMacro"];
+    vSendKeyStepByStep = 0; [[NSUserDefaults standardUserDefaults] setInteger:vSendKeyStepByStep forKey:@"SendKeyStepByStep"];
+    vUseSmartSwitchKey = 1; [[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
+    vUpperCaseFirstChar = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUpperCaseFirstChar forKey:@"UpperCaseFirstChar"];
+    vTempOffSpelling = 0; [[NSUserDefaults standardUserDefaults] setInteger:vTempOffSpelling forKey:@"vTempOffSpelling"];
+    vAllowConsonantZFWJ = 0; [[NSUserDefaults standardUserDefaults] setInteger:vAllowConsonantZFWJ forKey:@"vAllowConsonantZFWJ"];
+    vQuickStartConsonant = 0; [[NSUserDefaults standardUserDefaults] setInteger:vQuickStartConsonant forKey:@"vQuickStartConsonant"];
+    vQuickEndConsonant = 0; [[NSUserDefaults standardUserDefaults] setInteger:vQuickEndConsonant forKey:@"vQuickEndConsonant"];
+    vRememberCode = 1; [[NSUserDefaults standardUserDefaults] setInteger:vRememberCode forKey:@"vRememberCode"];
+    vOtherLanguage = 1; [[NSUserDefaults standardUserDefaults] setInteger:vOtherLanguage forKey:@"vOtherLanguage"];
+    vTempOffOpenKey = 0; [[NSUserDefaults standardUserDefaults] setInteger:vTempOffOpenKey forKey:@"vTempOffOpenKey"];
+    vShowIconOnDock = 0; [[NSUserDefaults standardUserDefaults] setInteger:vShowIconOnDock forKey:@"vShowIconOnDock"];
+    vFixChromiumBrowser = 0; [[NSUserDefaults standardUserDefaults] setInteger:vFixChromiumBrowser forKey:@"vFixChromiumBrowser"];
+    vPerformLayoutCompat = 0; [[NSUserDefaults standardUserDefaults] setInteger:vPerformLayoutCompat forKey:@"vPerformLayoutCompat"];
 
     [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"GrayIcon"];
     [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"RunOnStartup"];
+    [self setRunOnStartup:YES];
 
     [self fillData];
     [viewController fillData];
 }
 
 -(void)setRunOnStartup:(BOOL)val {
+    if (@available(macOS 13.0, *)) {
+        SMAppService *service = [SMAppService mainAppService];
+        NSError *error = nil;
+        if (val) {
+            if (service.status != SMAppServiceStatusEnabled) {
+                [service registerAndReturnError:&error];
+            }
+        } else {
+            if (service.status == SMAppServiceStatusEnabled) {
+                [service unregisterAndReturnError:&error];
+            }
+        }
+        return;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     CFStringRef appId = (__bridge CFStringRef)@"com.tuyenmai.OpenKeyHelper";
     SMLoginItemSetEnabled(appId, val);
+#pragma clang diagnostic pop
 }
 
 -(void)setGrayIcon:(BOOL)val {
@@ -417,27 +489,23 @@ extern bool convertToolDontAlertWhenCompleted;
         [mnuVietnameseLocaleCP1258 setState:NSControlStateValueOn];
     }
     vCodeTable = (int)intCode;
-    
-    //
-    NSInteger intRunOnStartup = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
-    [self setRunOnStartup:intRunOnStartup ? YES : NO];
+}
 
+-(void)setInputMethod:(int)language notify:(BOOL)willNotify {
+    int normalized = language ? 1 : 0;
+    vLanguage = normalized;
+    [[NSUserDefaults standardUserDefaults] setInteger:normalized forKey:@"InputMethod"];
+
+    [self fillData];
+    [viewController fillData];
+
+    if (willNotify)
+        OnInputMethodChanged();
 }
 
 -(void)onImputMethodChanged:(BOOL)willNotify {
     NSInteger intInputMethod = [[NSUserDefaults standardUserDefaults] integerForKey:@"InputMethod"];
-    if (intInputMethod == 0)
-        intInputMethod = 1;
-    else
-        intInputMethod = 0;
-    vLanguage = (int)intInputMethod;
-    [[NSUserDefaults standardUserDefaults] setInteger:intInputMethod forKey:@"InputMethod"];
-
-    [self fillData];
-    [viewController fillData];
-    
-    if (willNotify)
-        OnInputMethodChanged();
+    [self setInputMethod:(intInputMethod == 0 ? 1 : 0) notify:willNotify];
 }
 
 #pragma mark -StatusBar menu action
@@ -457,12 +525,24 @@ extern bool convertToolDontAlertWhenCompleted;
     [viewController fillData];
 }
 
-- (void)onCodeTableChanged:(int)index {
+- (void)setCodeTable:(int)index notify:(BOOL)willNotify {
+    if (index < 0 || index > 4)
+        return;
     [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"CodeTable"];
     vCodeTable = index;
     [self fillData];
     [viewController fillData];
-    OnTableCodeChange();
+    if (willNotify) {
+        OnTableCodeChange();
+    } else {
+        // Reload macro table code mapping without saving back to smartSwitchKey
+        extern void OnTableCodeChangeWithoutSave(void);
+        OnTableCodeChangeWithoutSave();
+    }
+}
+
+- (void)onCodeTableChanged:(int)index {
+    [self setCodeTable:index notify:YES];
 }
 
 - (void)onCodeSelected:(id)sender {
@@ -470,15 +550,25 @@ extern bool convertToolDontAlertWhenCompleted;
     [self onCodeTableChanged:(int)menuItem.tag];
 }
 
+-(void)bringWindowToFront:(NSWindow*)window {
+    if (window == nil) return;
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    }
+    [window setLevel:NSFloatingWindowLevel];
+    [window makeKeyAndOrderFront:nil];
+}
+
 -(void)onConvertTool {
     if (_convertWC == nil) {
         _convertWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"ConvertWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_convertWC.window isVisible])
-        return;
-    [_convertWC.window makeKeyAndOrderFront:nil];
-    [_convertWC.window setLevel:NSFloatingWindowLevel];
+    [self bringWindowToFront:_convertWC.window];
 }
 
 -(void)onQuickConvert {
@@ -495,36 +585,21 @@ extern bool convertToolDontAlertWhenCompleted;
     if (_mainWC == nil) {
         _mainWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"OpenKey"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_mainWC.window isVisible]) {
-        return;
-    }
-    [_mainWC.window makeKeyAndOrderFront:nil];
-    [_mainWC.window setLevel:NSFloatingWindowLevel];
+    [self bringWindowToFront:_mainWC.window];
 }
 
 -(void) onMacroSelected {
     if (_macroWC == nil) {
         _macroWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"MacroWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_macroWC.window isVisible])
-        return;
-    
-    [_macroWC.window makeKeyAndOrderFront:nil];
-    [_macroWC.window setLevel:NSFloatingWindowLevel];
+    [self bringWindowToFront:_macroWC.window];
 }
 
 -(void) onAboutSelected {
     if (_aboutWC == nil) {
         _aboutWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"AboutWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_aboutWC.window isVisible])
-        return;
-
-    [_aboutWC.window makeKeyAndOrderFront:nil];
-    [_aboutWC.window setLevel:NSFloatingWindowLevel];
+    [self bringWindowToFront:_aboutWC.window];
 }
 
 #pragma mark -Short key event
@@ -535,7 +610,18 @@ extern bool convertToolDontAlertWhenCompleted;
 
 #pragma mark Reset OpenKey after mac computer awake
 -(void)receiveWakeNote: (NSNotification*)note {
-    [OpenKeyManager initEventTap];
+    if (!MJAccessibilityIsEnabled()) {
+        return;
+    }
+    if (!_hasCompletedStartup) {
+        [self completeStartupAfterPermission];
+        return;
+    }
+    if ([OpenKeyManager isInited]) {
+        [OpenKeyManager ensureEventTapActive];
+    } else {
+        [OpenKeyManager initEventTap];
+    }
 }
 
 -(void)receiveSleepNote: (NSNotification*)note {
@@ -547,26 +633,35 @@ extern bool convertToolDontAlertWhenCompleted;
 }
 
 -(void)activeAppChanged: (NSNotification*)note {
-    if (vUseSmartSwitchKey && [OpenKeyManager isInited]) {
+    if ((vUseSmartSwitchKey || vRememberCode) && [OpenKeyManager isInited]) {
         OnActiveAppChanged();
     }
 }
 
 -(void)registerSupportedNotification {
-    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
-                                                           selector: @selector(receiveWakeNote:)
-                                                               name: NSWorkspaceDidWakeNotification object: NULL];
+    NSNotificationCenter *workspaceCenter = [[NSWorkspace sharedWorkspace] notificationCenter];
+    [workspaceCenter addObserver: self
+                        selector: @selector(receiveWakeNote:)
+                            name: NSWorkspaceDidWakeNotification object: NULL];
+
+    [workspaceCenter addObserver: self
+                        selector: @selector(receiveWakeNote:)
+                            name: NSWorkspaceScreensDidWakeNotification object: NULL];
+
+    [workspaceCenter addObserver: self
+                        selector: @selector(receiveWakeNote:)
+                            name: NSWorkspaceSessionDidBecomeActiveNotification object: NULL];
     
-    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
-                                                           selector: @selector(receiveSleepNote:)
-                                                               name: NSWorkspaceWillSleepNotification object: NULL];
+    [workspaceCenter addObserver: self
+                        selector: @selector(receiveSleepNote:)
+                            name: NSWorkspaceWillSleepNotification object: NULL];
     
-    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
-                                                           selector: @selector(receiveActiveSpaceChanged:)
-                                                               name: NSWorkspaceActiveSpaceDidChangeNotification object: NULL];
+    [workspaceCenter addObserver: self
+                        selector: @selector(receiveActiveSpaceChanged:)
+                            name: NSWorkspaceActiveSpaceDidChangeNotification object: NULL];
     
-    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
-                                                           selector: @selector(activeAppChanged:)
-                                                               name: NSWorkspaceDidActivateApplicationNotification object: NULL];
+    [workspaceCenter addObserver: self
+                        selector: @selector(activeAppChanged:)
+                            name: NSWorkspaceDidActivateApplicationNotification object: NULL];
 }
 @end

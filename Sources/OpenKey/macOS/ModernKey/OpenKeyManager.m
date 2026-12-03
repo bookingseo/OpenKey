@@ -9,6 +9,7 @@
 #import "OpenKeyManager.h"
 
 extern void OpenKeyInit(void);
+extern void OpenKeyDeinit(void);
 
 extern CGEventRef OpenKeyCallback(CGEventTapProxy proxy,
                                   CGEventType type,
@@ -25,40 +26,102 @@ extern NSString* ConvertUtil(NSString* str);
 
 }
 static BOOL _isInited = NO;
+static BOOL _usingAnnotatedTap = NO;
 
 static CFMachPortRef      eventTap;
 static CGEventMask        eventMask;
 static CFRunLoopSourceRef runLoopSource;
+static NSTimer           *tapWatchdogTimer;
+static id<NSObject>       latencyActivityToken;
 
 +(BOOL)isInited {
     return _isInited;
 }
 
++(BOOL)isEventTapEnabled {
+    return _isInited && eventTap != NULL && CFMachPortIsValid(eventTap) && CGEventTapIsEnabled(eventTap);
+}
+
++(BOOL)isUsingAnnotatedTap {
+    return _usingAnnotatedTap;
+}
+
++(void)reenableEventTap {
+    if (eventTap != NULL && CFMachPortIsValid(eventTap)) {
+        CGEventTapEnable(eventTap, true);
+    } else if (_isInited) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self stopEventTap];
+            [self initEventTap];
+        });
+    }
+}
+
++(void)ensureEventTapActive {
+    if (!_isInited) {
+        return;
+    }
+    if (eventTap == NULL || !CFMachPortIsValid(eventTap)) {
+        [self stopEventTap];
+        [self initEventTap];
+        return;
+    }
+    if (!CGEventTapIsEnabled(eventTap)) {
+        CGEventTapEnable(eventTap, true);
+    }
+}
+
++(void)startTapWatchdog {
+    if (tapWatchdogTimer != nil) {
+        [tapWatchdogTimer invalidate];
+        tapWatchdogTimer = nil;
+    }
+    tapWatchdogTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                       repeats:YES
+                                                         block:^(NSTimer * _Nonnull timer) {
+        [OpenKeyManager ensureEventTapActive];
+    }];
+    tapWatchdogTimer.tolerance = 0.5;
+}
+
 +(BOOL)initEventTap {
-    if (_isInited)
-        return true;
+    if (_isInited) {
+        [self ensureEventTapActive];
+        return YES;
+    }
     
     //init modernKey
     OpenKeyInit();
     
-    // Create an event tap. We are interested in key presses.
-    eventMask = ((1 << kCGEventKeyDown) |
-                 (1 << kCGEventKeyUp) |
-                 (1 << kCGEventFlagsChanged) |
-                 (1 << kCGEventLeftMouseDown) |
-                 (1 << kCGEventRightMouseDown) |
-                 (1 << kCGEventLeftMouseDragged) |
-                 (1 << kCGEventRightMouseDragged));
+    // Create an event tap. Omit MouseDragged (up to 120Hz) to avoid WindowServer IPC stalls;
+    // MouseDown is sufficient to reset typing sessions.
+    eventMask = (CGEventMaskBit(kCGEventKeyDown) |
+                 CGEventMaskBit(kCGEventKeyUp) |
+                 CGEventMaskBit(kCGEventFlagsChanged) |
+                 CGEventMaskBit(kCGEventLeftMouseDown) |
+                 CGEventMaskBit(kCGEventRightMouseDown));
     
-    eventTap = CGEventTapCreate(kCGSessionEventTap,
+    // Register at kCGAnnotatedSessionEventTap so replacement events posted via
+    // CGEventTapPostEvent enter the stream AFTER kCGSessionEventTap listeners
+    // (such as Chrome Remote Desktop) and carry target PID/PSN without WindowServer IPC.
+    _usingAnnotatedTap = YES;
+    eventTap = CGEventTapCreate(kCGAnnotatedSessionEventTap,
                                 kCGHeadInsertEventTap,
-                                0,
+                                kCGEventTapOptionDefault,
                                 eventMask,
                                 OpenKeyCallback,
                                 NULL);
+    if (!eventTap) {
+        _usingAnnotatedTap = NO;
+        eventTap = CGEventTapCreate(kCGSessionEventTap,
+                                    kCGTailAppendEventTap,
+                                    kCGEventTapOptionDefault,
+                                    eventMask,
+                                    OpenKeyCallback,
+                                    NULL);
+    }
     
     if (!eventTap) {
-        
         fprintf(stderr, "failed to create event tap\n");
         return NO;
     }
@@ -73,21 +136,42 @@ static CFRunLoopSourceRef runLoopSource;
     
     // Enable the event tap.
     CGEventTapEnable(eventTap, true);
+
+    if (latencyActivityToken == nil) {
+        latencyActivityToken = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
+                                                                              reason:@"Low-latency Vietnamese keyboard event tap"];
+    }
+    [self startTapWatchdog];
     
     return YES;
 }
 
 +(BOOL)stopEventTap {
+    if (tapWatchdogTimer != nil) {
+        [tapWatchdogTimer invalidate];
+        tapWatchdogTimer = nil;
+    }
+    if (latencyActivityToken != nil) {
+        [[NSProcessInfo processInfo] endActivity:latencyActivityToken];
+        latencyActivityToken = nil;
+    }
     if (_isInited) { //release all object
-        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
-        CFRelease(runLoopSource);
-        runLoopSource = nil;
+        if (runLoopSource != NULL) {
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
+            CFRelease(runLoopSource);
+            runLoopSource = NULL;
+        }
         
-        CFMachPortInvalidate(eventTap);
-        CFRelease(eventTap);
-        eventTap = nil;
+        if (eventTap != NULL) {
+            CGEventTapEnable(eventTap, false);
+            CFMachPortInvalidate(eventTap);
+            CFRelease(eventTap);
+            eventTap = NULL;
+        }
         
-        _isInited = false;
+        OpenKeyDeinit();
+        _usingAnnotatedTap = NO;
+        _isInited = NO;
     }
     return YES;
 }
@@ -148,43 +232,40 @@ static CFRunLoopSourceRef runLoopSource;
 
 +(void)checkNewVersion:(NSWindow*)parent callbackFunc:(CheckNewVersionCallback) callback {
     //load new version config
-    NSURLSession *aSession = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
-    [[aSession dataTaskWithURL:[NSURL URLWithString:@"https://raw.githubusercontent.com/tuyenvm/OpenKey/master/version.json"] completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (((NSHTTPURLResponse *)response).statusCode == 200) {
-            if (data) {
-                if(NSClassFromString(@"NSJSONSerialization")) {
-                    NSError *error = nil;
-                    id object = [NSJSONSerialization
-                                 JSONObjectWithData:data
-                                 options:0
-                                 error:&error];
-                    
-                    if(error) {  }
-                    if([object isKindOfClass:[NSDictionary class]]) {
-                        NSDictionary *results = object;
-                        NSDictionary *ver = [results valueForKey:@"latestVersion"];
-                        NSString* versionCodeString = [ver valueForKey:@"versionCode"];
-                        int versionCode = (int)[versionCodeString integerValue];
-                        int currentVersionCode = (int)[((NSString*)[[NSBundle mainBundle] objectForInfoDictionaryKey: @"CFBundleVersion"]) integerValue];
-                        
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            if (callback != nil) {
-                                callback();
-                            }
-                            if (versionCode > currentVersionCode || callback != nil) {
-                                [self showUpdateMessage:parent needUpdating:versionCode > currentVersionCode newVersion:[ver valueForKey:@"versionName"]];
-                            }
-                        });
+    NSURL *url = [NSURL URLWithString:@"https://raw.githubusercontent.com/tuyenvm/OpenKey/master/version.json"];
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        BOOL hasValidVersion = NO;
+        int versionCode = 0;
+        int currentVersionCode = (int)[((NSString*)[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"]) integerValue];
+        NSString *versionName = nil;
+
+        if (error == nil && [response isKindOfClass:[NSHTTPURLResponse class]] && ((NSHTTPURLResponse *)response).statusCode == 200 && data != nil) {
+            NSError *jsonError = nil;
+            id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
+            if (jsonError == nil && [object isKindOfClass:[NSDictionary class]]) {
+                id ver = [(NSDictionary *)object objectForKey:@"latestVersion"];
+                if ([ver isKindOfClass:[NSDictionary class]]) {
+                    id versionCodeObj = [(NSDictionary *)ver objectForKey:@"versionCode"];
+                    id versionNameObj = [(NSDictionary *)ver objectForKey:@"versionName"];
+                    if ([versionCodeObj respondsToSelector:@selector(integerValue)]) {
+                        versionCode = (int)[versionCodeObj integerValue];
+                        versionName = [versionNameObj isKindOfClass:[NSString class]] ? versionNameObj : @"";
+                        hasValidVersion = YES;
                     }
-                    else {
-                        //oh my god
-                    }
-                }
-                else {
-                    //can not parse json
                 }
             }
         }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (callback != nil) {
+                callback();
+            }
+            if (hasValidVersion && (versionCode > currentVersionCode || callback != nil)) {
+                [self showUpdateMessage:parent needUpdating:(versionCode > currentVersionCode) newVersion:versionName];
+            } else if (!hasValidVersion && callback != nil) {
+                [self showMessage:parent message:@"Không thể kiểm tra phiên bản mới" subMsg:@"Vui lòng kiểm tra kết nối mạng và thử lại sau."];
+            }
+        });
     }] resume];
 }
 
@@ -224,17 +305,29 @@ static CFRunLoopSourceRef runLoopSource;
         [[NSFileManager defaultManager] createDirectoryAtPath:[self getApplicationSupportFolder] withIntermediateDirectories:YES attributes:nil error:nil];
         
         if (![[NSFileManager defaultManager] copyItemAtPath:[self getUpdateBundlePath] toPath:target error:&copyError]) {
-            NSLog(@"Error on copy");
+            NSLog(@"Error on copy: %@", copyError);
+            return;
         }
     }
     
-    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
-    NSURL *url = [NSURL fileURLWithPath:[workspace fullPathForApplication:target]];
-    NSError *error = nil;
-    NSArray *arguments = [NSArray arrayWithObjects: @"yeah", nil];
-    [workspace launchApplicationAtURL:url options:0 configuration:[NSDictionary dictionaryWithObject:arguments forKey:NSWorkspaceLaunchConfigurationArguments] error:&error];
-    
-    [NSApp terminate:0]; //exit main app
+    if (![[NSFileManager defaultManager] fileExistsAtPath:target]) {
+        return;
+    }
+
+    NSURL *url = [NSURL fileURLWithPath:target];
+    NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+    config.arguments = @[@"yeah"];
+    [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                          configuration:config
+                                      completionHandler:^(NSRunningApplication * _Nullable app, NSError * _Nullable error) {
+        if (error == nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp terminate:nil];
+            });
+        } else {
+            NSLog(@"Error launching update helper: %@", error);
+        }
+    }];
 }
 
 +(NSString*)getApplicationSupportFolder {

@@ -42,8 +42,12 @@ extern AppDelegate* appDelegate;
     
     self.ToRemoveSign.state = convertToolRemoveMark ? NSControlStateValueOn : NSControlStateValueOff;
     
-    [self.FromCode selectItemAtIndex:convertToolFromCode];
-    [self.ToCode selectItemAtIndex:convertToolToCode];
+    if (convertToolFromCode < [self.FromCode numberOfItems]) {
+        [self.FromCode selectItemAtIndex:convertToolFromCode];
+    }
+    if (convertToolToCode < [self.ToCode numberOfItems]) {
+        [self.ToCode selectItemAtIndex:convertToolToCode];
+    }
     
     self.SControl.state = (convertToolHotKey & 0x100) ? NSControlStateValueOn : NSControlStateValueOff;
     self.SOption.state = (convertToolHotKey & 0x200) ? NSControlStateValueOn : NSControlStateValueOff;
@@ -129,6 +133,8 @@ extern AppDelegate* appDelegate;
     [self.FromCode selectItemAtIndex:code];
     convertToolFromCode = [self.FromCode indexOfSelectedItem];
     convertToolToCode = [self.ToCode indexOfSelectedItem];
+    [[NSUserDefaults standardUserDefaults] setInteger:convertToolFromCode forKey:@"convertToolFromCode"];
+    [[NSUserDefaults standardUserDefaults] setInteger:convertToolToCode forKey:@"convertToolToCode"];
 }
 
 - (IBAction)onSControl:(NSButton *)sender {

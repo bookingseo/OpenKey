@@ -19,17 +19,29 @@
     // Drawing code here.
 }
 
+- (void)dealloc {
+    if (eventMonitor != nil) {
+        [NSEvent removeMonitor:eventMonitor];
+        eventMonitor = nil;
+    }
+}
+
 - (BOOL)becomeFirstResponder {
     BOOL okToChange = [super becomeFirstResponder];
     if (okToChange) {
         [self setKeyboardFocusRingNeedsDisplayInRect: [self bounds]];
         
         if (!eventMonitor) {
-            eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSKeyDownMask handler:^(NSEvent *event) {
-                self.LastKeyCode = event.keyCode;
-                self.LastKeyChar = event.characters.UTF8String[0];
+            __weak typeof(self) weakSelf = self;
+            eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^(NSEvent *event) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf != nil) {
+                    strongSelf.LastKeyCode = event.keyCode;
+                    const char *utf8 = event.characters.UTF8String;
+                    strongSelf.LastKeyChar = (utf8 != NULL && utf8[0] != '\0') ? (unsigned char)utf8[0] : 0;
+                }
                 return event;
-            } ];
+            }];
             
         }
     }
@@ -37,8 +49,10 @@
 }
 
 -(void) textDidEndEditing:(NSNotification *)notification {
-    [NSEvent removeMonitor:eventMonitor];
-    eventMonitor = nil;
+    if (eventMonitor != nil) {
+        [NSEvent removeMonitor:eventMonitor];
+        eventMonitor = nil;
+    }
 }
 
 - (void)textDidChange:(NSNotification *)notification {
