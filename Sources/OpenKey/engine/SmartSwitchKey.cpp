@@ -18,20 +18,22 @@ static Int8 _cacheData = 0; //use cache for faster
 
 void initSmartSwitchKey(const Byte* pData, const int& size) {
     _smartSwitchKeyData.clear();
-    if (pData == NULL) return;
+    _cacheKey.clear();
+    _cacheData = 0;
+    if (pData == NULL || size < 2) return;
     Uint16 count = 0;
     Uint32 cursor = 0;
-    if (size >= 2) {
-        memcpy(&count, pData + cursor, 2);
-        cursor+=2;
-    }
+    memcpy(&count, pData + cursor, 2);
+    cursor += 2;
     Uint8 bundleIdSize;
-    Uint8 value;
+    Int8 value;
     for (int i = 0; i < count; i++) {
+        if (cursor >= (Uint32)size) break;
         bundleIdSize = pData[cursor++];
-        string bundleId((char*)pData + cursor, bundleIdSize);
+        if (cursor + bundleIdSize + 1 > (Uint32)size) break;
+        string bundleId((const char*)pData + cursor, bundleIdSize);
         cursor += bundleIdSize;
-        value = pData[cursor++];
+        value = (Int8)pData[cursor++];
         _smartSwitchKeyData[bundleId] = value;
     }
 }
@@ -43,11 +45,13 @@ void getSmartSwitchKeySaveData(vector<Byte>& outData) {
     outData.push_back((Byte)(count>>8));
     
     for (std::map<string, Int8>::iterator it = _smartSwitchKeyData.begin(); it != _smartSwitchKeyData.end(); ++it) {
-        outData.push_back((Byte)it->first.length());
-        for (int j = 0; j < it->first.length(); j++) {
-            outData.push_back(it->first[j]);
+        size_t len = it->first.length();
+        if (len > 255) len = 255;
+        outData.push_back((Byte)len);
+        for (size_t j = 0; j < len; j++) {
+            outData.push_back((Byte)it->first[j]);
         }
-        outData.push_back(it->second);
+        outData.push_back((Byte)it->second);
     }
 }
 

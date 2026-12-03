@@ -62,7 +62,7 @@
 #define KEY_LEFT_BRACKET                        33
 #define KEY_RIGHT_BRACKET                       30
 
-#define KEY_LEFT_SHIFT                          57
+#define KEY_LEFT_SHIFT                          56
 #define KEY_RIGHT_SHIFT                         60
 #define KEY_DOT                                 47
 

@@ -123,13 +123,116 @@ static bool _willTempOffEngine = false;
 void findAndCalculateVowel(const bool& forGrammar=false);
 void insertMark(const Uint32& markMask, const bool& canModifyFlag=true);
 
-static std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
 wstring utf8ToWideString(const string& str) {
-    return converter.from_bytes(str.c_str());
+    wstring result;
+    const size_t len = str.size();
+    size_t idx = 0;
+    auto appendCodePoint = [&result](Uint32 cp) {
+        if (sizeof(wchar_t) == 2) {
+            if (cp <= 0xFFFF) {
+                result.push_back((wchar_t)cp);
+            } else if (cp <= 0x10FFFF) {
+                cp -= 0x10000;
+                result.push_back((wchar_t)(0xD800 + (cp >> 10)));
+                result.push_back((wchar_t)(0xDC00 + (cp & 0x3FF)));
+            } else {
+                result.push_back((wchar_t)0xFFFD);
+            }
+        } else {
+            result.push_back((wchar_t)(cp <= 0x10FFFF ? cp : 0xFFFD));
+        }
+    };
+    while (idx < len) {
+        unsigned char c0 = (unsigned char)str[idx];
+        if (c0 < 0x80) {
+            appendCodePoint(c0);
+            idx += 1;
+        } else if ((c0 & 0xE0) == 0xC0 && idx + 1 < len) {
+            unsigned char c1 = (unsigned char)str[idx + 1];
+            if ((c1 & 0xC0) == 0x80) {
+                Uint32 cp = ((Uint32)(c0 & 0x1F) << 6) | (Uint32)(c1 & 0x3F);
+                if (cp >= 0x80) {
+                    appendCodePoint(cp);
+                    idx += 2;
+                    continue;
+                }
+            }
+            appendCodePoint(0xFFFD);
+            idx += 1;
+        } else if ((c0 & 0xF0) == 0xE0 && idx + 2 < len) {
+            unsigned char c1 = (unsigned char)str[idx + 1];
+            unsigned char c2 = (unsigned char)str[idx + 2];
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80) {
+                Uint32 cp = ((Uint32)(c0 & 0x0F) << 12) | ((Uint32)(c1 & 0x3F) << 6) | (Uint32)(c2 & 0x3F);
+                if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                    appendCodePoint(cp);
+                    idx += 3;
+                    continue;
+                }
+            }
+            appendCodePoint(0xFFFD);
+            idx += 1;
+        } else if ((c0 & 0xF8) == 0xF0 && idx + 3 < len) {
+            unsigned char c1 = (unsigned char)str[idx + 1];
+            unsigned char c2 = (unsigned char)str[idx + 2];
+            unsigned char c3 = (unsigned char)str[idx + 3];
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80) {
+                Uint32 cp = ((Uint32)(c0 & 0x07) << 18) | ((Uint32)(c1 & 0x3F) << 12) |
+                            ((Uint32)(c2 & 0x3F) << 6) | (Uint32)(c3 & 0x3F);
+                if (cp >= 0x10000 && cp <= 0x10FFFF) {
+                    appendCodePoint(cp);
+                    idx += 4;
+                    continue;
+                }
+            }
+            appendCodePoint(0xFFFD);
+            idx += 1;
+        } else {
+            appendCodePoint(0xFFFD);
+            idx += 1;
+        }
+    }
+    return result;
 }
 
 string wideStringToUtf8(const wstring& str) {
-    return converter.to_bytes(str.c_str());
+    string result;
+    const size_t len = str.size();
+    size_t idx = 0;
+    while (idx < len) {
+        Uint32 cp = (Uint32)str[idx];
+        if (sizeof(wchar_t) == 2 && cp >= 0xD800 && cp <= 0xDBFF && idx + 1 < len) {
+            Uint32 low = (Uint32)str[idx + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                idx += 1;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        } else if (cp > 0x10FFFF) {
+            cp = 0xFFFD;
+        }
+        idx += 1;
+
+        if (cp < 0x80) {
+            result.push_back((char)cp);
+        } else if (cp < 0x800) {
+            result.push_back((char)(0xC0 | (cp >> 6)));
+            result.push_back((char)(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            result.push_back((char)(0xE0 | (cp >> 12)));
+            result.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            result.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            result.push_back((char)(0xF0 | (cp >> 18)));
+            result.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            result.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            result.push_back((char)(0x80 | (cp & 0x3F)));
+        }
+    }
+    return result;
 }
 
 void* vKeyInit() {
@@ -213,11 +316,11 @@ void checkSpelling(const bool& forceCheckVowel=false) {
         k = j;
         VSI = k;
         //August 23rd, 2019: fix case "que't"
-        if (CHR(VSI) == KEY_U && k > 0 && k < _spellingEndIndex-1 && CHR(VSI-1) == KEY_Q) {
+        if (k > 0 && k < _spellingEndIndex - 1 && CHR(VSI) == KEY_U && CHR(VSI-1) == KEY_Q) {
             k = k + 1;
             j = k;
             VSI = k;
-        } else if (_index >= 2 && CHR(0) == KEY_G && CHR(1) == KEY_I && IS_CONSONANT(CHR(2))) {
+        } else if (_spellingEndIndex >= 3 && CHR(0) == KEY_G && CHR(1) == KEY_I && IS_CONSONANT(CHR(2))) {
             VSI = k = j = 1; //Sep 28th: fix gìn
         }
         for (l = 0; l < 3; l++) {
@@ -445,10 +548,12 @@ void restoreLastTypingState() {
                 _specialChar = _typingStatesData;
                 checkSpelling();
             } else {
-                for (i = 0; i < _typingStatesData.size(); i++) {
+                int count = (int)_typingStatesData.size();
+                if (count > MAX_BUFF) count = MAX_BUFF;
+                for (i = 0; i < count; i++) {
                     TypingWord[i] = _typingStatesData[i];
                 }
-                _index = (Byte)_typingStatesData.size();
+                _index = (Byte)count;
             }
         }
     }
@@ -499,6 +604,8 @@ void checkCorrectVowel(vector<vector<Uint16>>& charset, int& i, int& k, const Ui
 }
 
 Uint32 getCharacterCode(const Uint32& data) {
+    if (vCodeTable < 0 || vCodeTable >= 5)
+        return data;
     capsElem = (data & CAPS_MASK) ? 0 : 1;
     key = data & CHAR_MASK;
     if (data & MARK_MASK) { //has mark
@@ -519,6 +626,8 @@ Uint32 getCharacterCode(const Uint32& data) {
             case MARK5_MASK:
                 markElem = 8;
                 break;
+            default:
+                return data;
         }
         markElem += capsElem;
         
@@ -537,18 +646,26 @@ Uint32 getCharacterCode(const Uint32& data) {
         } else if (data & TONEW_MASK) {
             key |= TONEW_MASK;
         }
-        if (_codeTable[vCodeTable].find(key) == _codeTable[vCodeTable].end())
+        map<Uint32, vector<Uint16>>::iterator it = _codeTable[vCodeTable].find(key);
+        if (it == _codeTable[vCodeTable].end())
             return data; //not found
+        if (markElem < 0 || markElem >= (int)it->second.size() || it->second[markElem] == 0)
+            return data;
         
-        return _codeTable[vCodeTable][key][markElem] | CHAR_CODE_MASK;
+        return it->second[markElem] | CHAR_CODE_MASK;
     } else { //doesn't has mark
-        if (_codeTable[vCodeTable].find(key) == _codeTable[vCodeTable].end())
+        map<Uint32, vector<Uint16>>::iterator it = _codeTable[vCodeTable].find(key);
+        if (it == _codeTable[vCodeTable].end())
             return data; //not found
         
         if (data & TONE_MASK) {
-            return _codeTable[vCodeTable][key][capsElem] | CHAR_CODE_MASK;
+            if (capsElem < (int)it->second.size() && it->second[capsElem] != 0)
+                return it->second[capsElem] | CHAR_CODE_MASK;
+            return data;
         } else if (data & TONEW_MASK) {
-            return _codeTable[vCodeTable][key][capsElem + 2] | CHAR_CODE_MASK;
+            if (capsElem + 2 < (int)it->second.size() && it->second[capsElem + 2] != 0)
+                return it->second[capsElem + 2] | CHAR_CODE_MASK;
+            return data;
         } else {
             return data; //not found
         }
@@ -630,9 +747,12 @@ void handleModernMark() {
     //default
     VWSM = VEI;
     hBPC = (_index - VEI);
+    if (vowelCount == 0 || VSI + 1 >= _index) {
+        return;
+    }
     
     //rule 2
-    if (vowelCount == 3 && ((CHR(VSI) == KEY_O && CHR(VSI+1) == KEY_A && CHR(VSI+2) == KEY_I) ||
+    if (vowelCount == 3 && VSI + 2 < _index && ((CHR(VSI) == KEY_O && CHR(VSI+1) == KEY_A && CHR(VSI+2) == KEY_I) ||
                             (CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_Y && CHR(VSI+2) == KEY_U) ||
                             (CHR(VSI) == KEY_O && CHR(VSI+1) == KEY_E && CHR(VSI+2) == KEY_O) ||
                             (CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_Y && CHR(VSI+2) == KEY_A))) {
@@ -644,13 +764,13 @@ void handleModernMark() {
         
         VWSM = VSI;
         hBPC = _index - VWSM;
-    } else if (CHR(VEI-1) == KEY_A && CHR(VEI) == KEY_Y) {
+    } else if (VEI > 0 && CHR(VEI-1) == KEY_A && CHR(VEI) == KEY_Y) {
         VWSM = VEI - 1;
         hBPC = (_index - VEI) + 1;
     } else if (CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_O) {
         VWSM = VSI + 1;
         hBPC = _index - VWSM;
-    } else if (CHR(VSI+1) == KEY_O || CHR(VSI+1) == KEY_U) {
+    } else if (VEI > 0 && (CHR(VSI+1) == KEY_O || CHR(VSI+1) == KEY_U)) {
         VWSM = VEI - 1;
         hBPC = (_index - VEI) + 1;
     } else if (CHR(VSI) == KEY_O || CHR(VSI) == KEY_U) {
@@ -659,19 +779,19 @@ void handleModernMark() {
     }
     
     //rule 3.1
-    if ((CHR(VSI) == KEY_I && (TypingWord[VSI+1] & (KEY_E | TONE_MASK))) ||
-        (CHR(VSI) == KEY_Y && (TypingWord[VSI+1] & (KEY_E | TONE_MASK))) ||
-        (CHR(VSI) == KEY_U && (TypingWord[VSI+1] == (KEY_O | TONE_MASK))) ||
-        ((TypingWord[VSI] == (KEY_U | TONEW_MASK)) && (TypingWord[VSI+1] == (KEY_O | TONEW_MASK)))){
+    if ((CHR(VSI) == KEY_I && CHR(VSI+1) == KEY_E && (TypingWord[VSI+1] & TONE_MASK)) ||
+        (CHR(VSI) == KEY_Y && CHR(VSI+1) == KEY_E && (TypingWord[VSI+1] & TONE_MASK)) ||
+        (CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_O && (TypingWord[VSI+1] & TONE_MASK)) ||
+        (CHR(VSI) == KEY_U && (TypingWord[VSI] & TONEW_MASK) && CHR(VSI+1) == KEY_O && (TypingWord[VSI+1] & TONEW_MASK))){
         
         if (VSI+2 < _index) {
             if (CHR(VSI+2) == KEY_P || CHR(VSI+2) == KEY_T ||
                 CHR(VSI+2) == KEY_M || CHR(VSI+2) == KEY_N ||
                 CHR(VSI+2) == KEY_O || CHR(VSI+2) == KEY_U ||
                 CHR(VSI+2) == KEY_I || CHR(VSI+2) == KEY_C ||
-                (VSI+3 < _index && CHR(VSI+2) == KEY_C && CHR(VSI+2) == KEY_H) ||
-                (VSI+3 < _index && CHR(VSI+2) == KEY_N && CHR(VSI+2) == KEY_H) ||
-                (VSI+3 < _index && CHR(VSI+2) == KEY_N && CHR(VSI+2) == KEY_G)) {
+                (VSI+3 < _index && CHR(VSI+2) == KEY_C && CHR(VSI+3) == KEY_H) ||
+                (VSI+3 < _index && CHR(VSI+2) == KEY_N && CHR(VSI+3) == KEY_H) ||
+                (VSI+3 < _index && CHR(VSI+2) == KEY_N && CHR(VSI+3) == KEY_G)) {
                 
                 VWSM = VSI + 1;
                 hBPC = _index - VWSM;
@@ -685,10 +805,7 @@ void handleModernMark() {
         }
     }
     //rule 3.2
-    else if ((CHR(VSI) == KEY_I && (CHR(VSI) == KEY_A)) ||
-             (CHR(VSI) == KEY_Y && (CHR(VSI) == KEY_A)) ||
-             (CHR(VSI) == KEY_U && (CHR(VSI) == KEY_A)) ||
-             (CHR(VSI) == KEY_U && (TypingWord[VSI+1] == (KEY_U | TONEW_MASK)))){
+    else if (CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_U && (TypingWord[VSI+1] & TONEW_MASK)){
         
         VWSM = VSI;
         hBPC = _index - VWSM;
@@ -848,7 +965,7 @@ void insertAOE(const Uint16& data, const bool& isCaps) {
                 //restore and disable temporary
                 hCode = vRestore;
                 TypingWord[ii] &= ~TONE_MASK;
-                hData[_index - 1 - ii] = TypingWord[ii];
+                hData[_index - 1 - ii] = GET(TypingWord[ii]);
                 //_index = 0;
                 if (data != KEY_O) //case thoòng
                     tempDisableKey = true;
@@ -898,12 +1015,12 @@ void insertW(const Uint16& data, const bool& isCaps) {
             hCode = vWillProcess;
             
             if ((CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_O)) {
-                if (VSI - 2 >= 0 && TypingWord[VSI - 2] == KEY_T && TypingWord[VSI - 1] == KEY_H) {
+                if (VSI - 2 >= 0 && CHR(VSI - 2) == KEY_T && CHR(VSI - 1) == KEY_H) {
                     TypingWord[VSI+1] |= TONEW_MASK;
                     if (VSI + 2 < _index && CHR(VSI+2) == KEY_N) {
                         TypingWord[VSI] |= TONEW_MASK;
                     }
-                } else if (VSI - 1 >= 0 && TypingWord[VSI - 1] == KEY_Q) {
+                } else if (VSI - 1 >= 0 && CHR(VSI - 1) == KEY_Q) {
                     TypingWord[VSI+1] |= TONEW_MASK;
                 } else {
                     TypingWord[VSI] |= TONEW_MASK;
@@ -958,7 +1075,7 @@ void insertW(const Uint16& data, const bool& isCaps) {
                     } else {
                         hCode = vRestore;
                         TypingWord[ii] &= ~TONEW_MASK;
-                        hData[_index - 1 - ii] = TypingWord[ii];
+                        hData[_index - 1 - ii] = GET(TypingWord[ii]);
                         isRestoredW = true;
                         //_index++;
                     }
@@ -993,7 +1110,7 @@ void reverseLastStandaloneChar(const Uint32& keyCode, const bool& isCaps) {
 }
 
 void checkForStandaloneChar(const Uint16& data, const bool& isCaps, const Uint32& keyWillReverse) {
-    if (CHR(_index - 1) == keyWillReverse && TypingWord[_index - 1] & TONEW_MASK) {
+    if (_index > 0 && CHR(_index - 1) == keyWillReverse && (TypingWord[_index - 1] & TONEW_MASK)) {
         hCode = vWillProcess;
         hBPC = 1;
         hNCC = 1;
@@ -1047,8 +1164,8 @@ void upperCaseFirstCharacter() {
         TypingWord[0] |= CAPS_MASK;
         hData[0] = GET(TypingWord[0]);
         _upperCaseStatus = 0;
-        if (vUseMacro)
-            hMacroKey[0] |= CAPS_MASK;
+        if (vUseMacro && !hMacroKey.empty())
+            hMacroKey[hMacroKey.size() - 1] |= CAPS_MASK;
     }
 }
 
@@ -1142,16 +1259,18 @@ void handleMainKey(const Uint16& data, const bool& isCaps) {
     }
     
     //check Vowel
+    bool foundAOE = false;
     if (vInputType == vVNI) {
         for (i = _index-1; i >= 0; i--) {
             if (CHR(i) == KEY_O || CHR(i) == KEY_A || CHR(i) == KEY_E) {
                 VEI = i;
+                foundAOE = true;
                 break;
             }
         }
     }
     
-    keyForAEO = ((vInputType != vVNI) ? data : ((data == KEY_7 || data == KEY_8 ? KEY_W : (data == KEY_6 ? TypingWord[VEI] : data))));
+    keyForAEO = ((vInputType != vVNI) ? data : ((data == KEY_7 || data == KEY_8 ? KEY_W : (data == KEY_6 && foundAOE ? CHR(VEI) : data))));
     vector<vector<Uint16>>& charset = _vowel[keyForAEO];
     isCorect = false;
     isChanged = false;
@@ -1168,14 +1287,20 @@ void handleMainKey(const Uint16& data, const bool& isCaps) {
                 insertAOE(keyForAEO, isCaps);
             } else if (IS_KEY_W(data)) {
                 if (vInputType == vVNI) {
+                    bool foundVowel = false;
                     for (j = _index-1; j >= 0; j--) {
                         if (CHR(j) == KEY_O || CHR(j) == KEY_U ||CHR(j) == KEY_A || CHR(j) == KEY_E) {
                             VEI = j;
+                            foundVowel = true;
                             break;
                         }
                     }
-                    if ((data == KEY_7 && CHR(VEI) == KEY_A && (VEI-1>=0 ? CHR(VEI-1) != KEY_U : true)) || (data == KEY_8 && (CHR(VEI) == KEY_O || CHR(VEI) == KEY_U)))
+                    if (!foundVowel ||
+                        (data == KEY_7 && CHR(VEI) == KEY_A && (VEI-1>=0 ? CHR(VEI-1) != KEY_U : true)) ||
+                        (data == KEY_8 && (CHR(VEI) == KEY_O || CHR(VEI) == KEY_U))) {
+                        isChanged = false;
                         break;
+                    }
                 }
                 insertW(keyForAEO, isCaps);
             }
@@ -1238,21 +1363,20 @@ bool checkQuickConsonant() {
     if (_index <= 1) return false;
     l = 0;
     if (_index > 0) {
-        if (vQuickStartConsonant && _quickStartConsonant.find(CHR(0)) != _quickStartConsonant.end()) {
+        if (vQuickStartConsonant && _index < MAX_BUFF && _quickStartConsonant.find(CHR(0)) != _quickStartConsonant.end()) {
             hCode = vRestore;
             hBPC = _index;
             hNCC = _index + 1;
-            if (_index < MAX_BUFF-1)
-                _index++;
+            _index++;
             //right shift
             for (i = _index-1; i >= 2; i--) {
                 TypingWord[i] = TypingWord[i-1];
             }
             TypingWord[1] = _quickStartConsonant[CHR(0)][1] | ((TypingWord[0] & CAPS_MASK) && (TypingWord[2] & CAPS_MASK) ? CAPS_MASK : 0);
             TypingWord[0] = _quickStartConsonant[CHR(0)][0] | (TypingWord[0] & CAPS_MASK ? CAPS_MASK : 0);
-            l = 1;;
+            l = 1;
         }
-        if (vQuickEndConsonant &&
+        if (vQuickEndConsonant && _index < MAX_BUFF &&
             (_index-2 >= 0 && !IS_CONSONANT(CHR(_index-2))) &&
             _quickEndConsonant.find(CHR(_index-1)) != _quickEndConsonant.end()) {
             hCode = vRestore;
@@ -1262,8 +1386,7 @@ bool checkQuickConsonant() {
                 hBPC = 1;
                 hNCC = 2;
             }
-            if (_index < MAX_BUFF-1)
-                _index++;
+            _index++;
             TypingWord[_index-1] = _quickEndConsonant[CHR(_index-2)][1] | (TypingWord[_index-2] & CAPS_MASK ? CAPS_MASK : 0);
             TypingWord[_index-2] = _quickEndConsonant[CHR(_index-2)][0] | (TypingWord[_index-2] & CAPS_MASK ? CAPS_MASK : 0);
             
@@ -1316,9 +1439,11 @@ void vKeyHandleEvent(const vKeyEvent& event,
                      const Uint16& data,
                      const Uint8& capsStatus,
                      const bool& otherControlKey) {
+    // capsStatus: 0=none, 1=shift, 2=caps lock, 3=shift+caps lock
     _isCaps = (capsStatus == 1 || //shift
                capsStatus == 2); //caps lock
-    if ((IS_NUMBER_KEY(data) && capsStatus == 1)
+    const bool isShiftPressed = (capsStatus == 1 || capsStatus == 3);
+    if ((IS_NUMBER_KEY(data) && isShiftPressed)
         || otherControlKey || isWordBreak(event, state, data) || (_index == 0 && IS_NUMBER_KEY(data))) {
         hCode = vDoNothing;
         hBPC = 0;
@@ -1486,6 +1611,16 @@ void vKeyHandleEvent(const vKeyEvent& event,
         if (!IS_SPECIALKEY(data) || tempDisableKey) { //do nothing
             if (vQuickTelex && IS_QUICK_TELEX_KEY(data)) {
                 handleQuickTelex(data, _isCaps);
+                if (vUseMacro) {
+                    if (hMacroKey.size() > 0) {
+                        hMacroKey.pop_back();
+                    }
+                    hMacroKey.push_back(hData[1]);
+                    hMacroKey.push_back(hData[0]);
+                }
+                if (vUpperCaseFirstChar) {
+                    _upperCaseStatus = 0;
+                }
                 return;
             } else {
                 hCode = vDoNothing;
@@ -1511,7 +1646,9 @@ void vKeyHandleEvent(const vKeyEvent& event,
         
         if (hCode == vRestore) {
             insertKey(data, _isCaps);
-            _stateIndex--;
+            if (_stateIndex > 0) {
+                _stateIndex--;
+            }
         }
         
         //insert or replace key for macro feature
@@ -1524,7 +1661,12 @@ void vKeyHandleEvent(const vKeyEvent& event,
                         hMacroKey.pop_back();
                     }
                 }
-                for (i = _index - hBPC; i < hNCC + (_index - hBPC); i++) {
+                int countToPush = (hCode == vRestore) ? (hNCC + 1) : hNCC;
+                int startIdx = (int)_index - countToPush;
+                if (startIdx < 0) {
+                    startIdx = 0;
+                }
+                for (i = startIdx; i < _index; i++) {
                     hMacroKey.push_back(TypingWord[i]);
                 }
             }
