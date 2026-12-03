@@ -151,8 +151,11 @@ void MacroDialog::insertItem(const int& index, LPTSTR macroName, LPTSTR macroCon
 }
 
 void MacroDialog::onSelectItem(const int & index) {
+	if (index < 0 || (size_t)index >= macroText.size() || (size_t)index >= macroContent.size()) {
+		return;
+	}
 	SetWindowText(hMacroName, utf8ToWideString(macroText[macroText.size() - 1 - index]).c_str());
-	SetWindowText(hMacroContent, utf8ToWideString(macroContent[macroText.size() - 1 - index]).c_str());
+	SetWindowText(hMacroContent, utf8ToWideString(macroContent[macroContent.size() - 1 - index]).c_str());
 	SetWindowText(hAddButton, BTN_UPDATE_TEXT);
 }
 
@@ -202,7 +205,7 @@ void MacroDialog::onImportMacroButton() {
 	ofn.lStructSize = sizeof(ofn);
 	ofn.hwndOwner = hDlg;
 	ofn.lpstrFile = szFile;
-	ofn.nMaxFile = sizeof(szFile);
+	ofn.nMaxFile = _countof(szFile);
 	ofn.lpstrFilter = _T("Text file (*.txt)\0*.txt\0All (*.*)\0*.*\0");
 	ofn.nFilterIndex = 1;
 	ofn.lpstrFileTitle = NULL;
@@ -225,20 +228,19 @@ void MacroDialog::onImportMacroButton() {
 
 void MacroDialog::onExportMacrobutton() {
 	OPENFILENAME ofn;
-	TCHAR szFile[MAX_PATH] = { 'O', 'p', 'e', 'n', 'K', 'e', 'y', 'M', 'a', 'c', 'r', 'o' };
+	TCHAR szFile[MAX_PATH] = _T("OpenKeyMacro");
 	ZeroMemory(&ofn, sizeof(ofn));
 	ofn.lStructSize = sizeof(ofn);
 	ofn.hwndOwner = hDlg;
 	ofn.lpstrFile = szFile;
-	ofn.nMaxFile = sizeof(szFile);
+	ofn.nMaxFile = _countof(szFile);
 	ofn.lpstrFilter = _T("Text file (*.txt)\0*.txt\0");
-	ofn.lpstrFileTitle = (LPTSTR)_T("lpstrFile");
 	ofn.nFilterIndex = 1;
 	ofn.lpstrFileTitle = NULL;
 	ofn.nMaxFileTitle = 0;
 	ofn.lpstrInitialDir = NULL;
 	ofn.lpstrDefExt = (LPCWSTR)L"txt";
-	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
 	if (GetSaveFileName(&ofn) == TRUE) {
 		wstring path = ofn.lpstrFile;
 		saveToFile(wideStringToUtf8(path));

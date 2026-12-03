@@ -14,6 +14,8 @@ redistribute your new version, it MUST be open source.
 #include "SystemTrayHelper.h"
 #include "AppDelegate.h"
 
+#pragma comment(lib, "Wtsapi32.lib")
+
 #define WM_TRAYMESSAGE (WM_USER + 1)
 #define TRAY_ICONUID 100
 
@@ -74,11 +76,20 @@ map<UINT, LPCTSTR> menuData = {
 };
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
-	static UINT taskbarCreated;
+	static UINT taskbarCreated = 0;
 
 	switch (message) {
 	case WM_CREATE:
 		taskbarCreated = RegisterWindowMessage(_T("TaskbarCreated"));
+		WTSRegisterSessionNotification(hWnd, NOTIFY_FOR_THIS_SESSION);
+		break;
+	case WM_DESTROY:
+		WTSUnRegisterSessionNotification(hWnd);
+		break;
+	case WM_WTSSESSION_CHANGE:
+		if (wParam == WTS_SESSION_UNLOCK) {
+			OpenKeyManager::reinitHooks();
+		}
 		break;
 	case WM_USER+2019:
 		AppDelegate::getInstance()->onControlPanel();
@@ -165,7 +176,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 	break;
 	default:
 		// if the taskbar is restarted, add the system tray icon again
-		if (message == taskbarCreated) {
+		if (taskbarCreated != 0 && message == taskbarCreated) {
 			Shell_NotifyIcon(NIM_ADD, &nid);
 		}
 		return DefWindowProc(hWnd, message, wParam, lParam);
@@ -317,6 +328,7 @@ static HINSTANCE ins;
 static int recreateCount = 0;
 
 void SystemTrayHelper::_createSystemTrayIcon(const HINSTANCE& hIns) {
+	ins = hIns;
 	HWND hWnd = createFakeWindow(ins);
 	
 	if (hWnd == NULL) { //Use timer to create
@@ -324,7 +336,6 @@ void SystemTrayHelper::_createSystemTrayIcon(const HINSTANCE& hIns) {
 			PostQuitMessage(0);
 			return;
 		}
-		ins = hIns;
 		SetTimer(NULL, 0, 1000 * 3, (TIMERPROC)&WaitToCreateFakeWindow);
 		++recreateCount;
 		return;
@@ -362,5 +373,12 @@ void SystemTrayHelper::createSystemTrayIcon(const HINSTANCE& hIns) {
 }
 
 void SystemTrayHelper::removeSystemTray() {
-	Shell_NotifyIcon(NIM_DELETE, &nid);
+	if (nid.hWnd != NULL) {
+		Shell_NotifyIcon(NIM_DELETE, &nid);
+	}
+	if (popupMenu != NULL) {
+		DestroyMenu(popupMenu);
+		popupMenu = NULL;
+		otherCode = NULL;
+	}
 }

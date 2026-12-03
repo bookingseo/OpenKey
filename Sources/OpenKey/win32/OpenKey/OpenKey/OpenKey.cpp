@@ -71,10 +71,56 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
 
+static inline void syncModifierFlags() {
+	_flag = 0;
+	if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) || (GetAsyncKeyState(VK_RSHIFT) & 0x8000)) _flag |= MASK_SHIFT;
+	if ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) || (GetAsyncKeyState(VK_RCONTROL) & 0x8000)) _flag |= MASK_CONTROL;
+	if ((GetAsyncKeyState(VK_LMENU) & 0x8000) || (GetAsyncKeyState(VK_RMENU) & 0x8000)) _flag |= MASK_ALT;
+	if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) _flag |= MASK_WIN;
+	if (GetKeyState(VK_NUMLOCK) & 0x0001) _flag |= MASK_NUMLOCK;
+	if (GetKeyState(VK_CAPITAL) & 0x0001) _flag |= MASK_CAPITAL;
+	if (GetKeyState(VK_SCROLL) & 0x0001) _flag |= MASK_SCROLL;
+}
+
+static inline bool shouldRestoreKeyWithCaps(const Uint16& keyCode) {
+	bool shift = (_flag & MASK_SHIFT) != 0;
+	bool caps = (_flag & MASK_CAPITAL) != 0;
+	if (keyCode >= KEY_A && keyCode <= KEY_Z) {
+		return shift != caps;
+	}
+	return shift;
+}
+
 void OpenKeyFree() {
-	UnhookWindowsHookEx(hMouseHook);
-	UnhookWindowsHookEx(hKeyboardHook);
-	UnhookWinEvent(hSystemEvent);
+	if (hMouseHook != NULL) {
+		UnhookWindowsHookEx(hMouseHook);
+		hMouseHook = NULL;
+	}
+	if (hKeyboardHook != NULL) {
+		UnhookWindowsHookEx(hKeyboardHook);
+		hKeyboardHook = NULL;
+	}
+	if (hSystemEvent != NULL) {
+		UnhookWinEvent(hSystemEvent);
+		hSystemEvent = NULL;
+	}
+}
+
+void OpenKeyReinitHooks() {
+	OpenKeyFree();
+	_flag = 0;
+	_lastFlag = 0;
+	_keycode = 0;
+	_isFlagKey = false;
+	_hasJustUsedHotKey = false;
+	_syncKey.clear();
+	syncModifierFlags();
+	startNewSession();
+
+	HINSTANCE hInstance = GetModuleHandle(NULL);
+	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
+	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
+	hSystemEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, winEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 }
 
 void OpenKeyInit() {
@@ -143,22 +189,15 @@ void OpenKeyInit() {
 	backspaceEvent[1].ki.dwExtraInfo = 1;
 
 	//get key state
-	_flag = 0;
-	if (GetKeyState(VK_LSHIFT) < 0 || GetKeyState(VK_RSHIFT) < 0) _flag |= MASK_SHIFT;
-	if (GetKeyState(VK_LCONTROL) < 0 || GetKeyState(VK_RCONTROL) < 0) _flag |= MASK_CONTROL;
-	if (GetKeyState(VK_LMENU) < 0 || GetKeyState(VK_RMENU) < 0) _flag |= MASK_ALT;
-	if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) _flag |= MASK_WIN;
-	if (GetKeyState(VK_NUMLOCK) < 0) _flag |= MASK_NUMLOCK;
-	if (GetKeyState(VK_CAPITAL) == 1) _flag |= MASK_CAPITAL;
-	if (GetKeyState(VK_SCROLL) < 0) _flag |= MASK_SCROLL;
+	syncModifierFlags();
 
 	//init and load macro data
-	DWORD macroDataSize;
+	DWORD macroDataSize = 0;
 	BYTE* macroData = OpenKeyHelper::getRegBinary(_T("macroData"), macroDataSize);
 	initMacroMap((Byte*)macroData, (int)macroDataSize);
 
 	//init and load smart switch key data
-	DWORD smartSwitchKeySize;
+	DWORD smartSwitchKeySize = 0;
 	BYTE* data = OpenKeyHelper::getRegBinary(_T("smartSwitchKey"), smartSwitchKeySize);
 	initSmartSwitchKey((Byte*)data, (int)smartSwitchKeySize);
 
@@ -272,7 +311,7 @@ static void SendBackspace() {
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 	}
-	if (IS_DOUBLE_CODE(vCodeTable)) { //VNI or Unicode Compound
+	if (IS_DOUBLE_CODE(vCodeTable) && !_syncKey.empty()) { //VNI or Unicode Compound
 		if (_syncKey.back() > 1) {
 			/*if (!(vCodeTable == 3 && containUnicodeCompoundApp(FRONT_APP))) {
 				SendInput(2, backspaceEvent, sizeof(INPUT));
@@ -299,42 +338,41 @@ static void SendEmptyCharacter() {
 }
 
 static void SendNewCharString(const bool& dataFromMacro = false) {
-	_j = 0;
+	_newCharString.clear();
 	_newCharSize = dataFromMacro ? (Uint16)pData->macroData.size() : pData->newCharCount;
-	if (_newCharString.size() < _newCharSize) {
-		_newCharString.resize(_newCharSize);
-	}
 	_willSendControlKey = false;
 	
 	if (_newCharSize > 0) {
 		for (_k = dataFromMacro ? 0 : pData->newCharCount - 1;
-			dataFromMacro ? _k < pData->macroData.size() : _k >= 0;
+			dataFromMacro ? _k < (int)pData->macroData.size() : _k >= 0;
 			dataFromMacro ? _k++ : _k--) {
 
 			_tempChar = DYNA_DATA(dataFromMacro, _k);
 			if (_tempChar & PURE_CHARACTER_MASK) {
-				_newCharString[_j++] = _tempChar;
+				_newCharString.push_back((Uint16)_tempChar);
 				if (IS_DOUBLE_CODE(vCodeTable)) {
 					InsertKeyLength(1);
 				}
 			} else if (!(_tempChar & CHAR_CODE_MASK)) {
-				if (IS_DOUBLE_CODE(vCodeTable)) //VNI
-					InsertKeyLength(1);
-				_newCharString[_j++] = keyCodeToCharacter(_tempChar);
+				Uint16 ch = keyCodeToCharacter(_tempChar);
+				if (ch != 0) {
+					if (IS_DOUBLE_CODE(vCodeTable)) //VNI
+						InsertKeyLength(1);
+					_newCharString.push_back(ch);
+				}
 			} else {
-				_newChar = _tempChar;
+				_newChar = (Uint16)_tempChar;
 				if (vCodeTable == 0) {  //unicode 2 bytes code
-					_newCharString[_j++] = _newChar;
+					_newCharString.push_back(_newChar);
 				} else if (vCodeTable == 1 || vCodeTable == 2 || vCodeTable == 4) { //others such as VNI Windows, TCVN3: 1 byte code
 					_newCharHi = HIBYTE(_newChar);
 					_newChar = LOBYTE(_newChar);
-					_newCharString[_j++] = _newChar;
+					_newCharString.push_back(_newChar);
 
 					if (_newCharHi > 32) {
 						if (vCodeTable == 2) //VNI
 							InsertKeyLength(2);
-						_newCharString[_j++] = _newCharHi;
-						_newCharSize++;
+						_newCharString.push_back(_newCharHi);
 					}
 					else {
 						if (vCodeTable == 2) //VNI
@@ -345,10 +383,9 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 					_newChar &= 0x1FFF;
 
 					InsertKeyLength(_newCharHi > 0 ? 2 : 1);
-					_newCharString[_j++] = _newChar;
+					_newCharString.push_back(_newChar);
 					if (_newCharHi > 0) {
-						_newCharSize++;
-						_newCharString[_j++] = _unicodeCompoundMark[_newCharHi - 1];
+						_newCharString.push_back(_unicodeCompoundMark[_newCharHi - 1]);
 					}
 
 				}
@@ -358,8 +395,7 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 
 	if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //if is restore
 		if (keyCodeToCharacter(_keycode) != 0) {
-			_newCharSize++;
-			_newCharString[_j++] = keyCodeToCharacter(_keycode | ((_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL) ? CAPS_MASK : 0));
+			_newCharString.push_back(keyCodeToCharacter(_keycode | (shouldRestoreKeyWithCaps(_keycode) ? CAPS_MASK : 0)));
 		} else {
 			_willSendControlKey = true;
 		}
@@ -368,10 +404,13 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 		startNewSession();
 	}
 
-	OpenKeyHelper::setClipboardText((LPCTSTR)_newCharString.data(), _newCharSize + 1, CF_UNICODETEXT);
+	if (!_newCharString.empty()) {
+		_newCharString.push_back(0);
+		OpenKeyHelper::setClipboardText((LPCTSTR)_newCharString.data(), (int)_newCharString.size(), CF_UNICODETEXT);
 
-	//Send shift + insert
-	SendCombineKey(KEY_LEFT_SHIFT, VK_INSERT, 0, KEYEVENTF_EXTENDEDKEY);
+		//Send shift + insert
+		SendCombineKey(KEY_LEFT_SHIFT, VK_INSERT, 0, KEYEVENTF_EXTENDEDKEY);
+	}
 	
 	//the case when hCode is vRestore or vRestoreAndStartNewSession,
 	//the word is invalid and last key is control key such as TAB, LEFT ARROW, RIGHT ARROW,...
@@ -455,9 +494,9 @@ static void handleMacro() {
 }
 
 static bool SetModifierMask(const Uint16& vkCode) {
-	// For caps lock case, toggling the flag isn't enough. We need to check the actual state, which should be done before each key press.
-	// Example: the caps lock state can be changed without the key being pressed, or the key toggle is made with admin privilege, making the app not able to detect the change.
-	if (GetKeyState(VK_CAPITAL) == 1) _flag |= MASK_CAPITAL;
+	// Sync modifier and toggle states from the OS so missed WM_KEYUP events (e.g. UAC,
+	// elevated windows, lock screen, PowerToys) cannot leave Shift/Ctrl/Alt/Caps stuck.
+	if (GetKeyState(VK_CAPITAL) & 0x0001) _flag |= MASK_CAPITAL;
 	else _flag &= ~MASK_CAPITAL;
 
 	if (vkCode == VK_LSHIFT || vkCode == VK_RSHIFT) _flag |= MASK_SHIFT;
@@ -468,6 +507,8 @@ static bool SetModifierMask(const Uint16& vkCode) {
 	else if (vkCode == VK_SCROLL) _flag |= MASK_SCROLL;
 	else { 
 		_isFlagKey = false;
+		// Resync actual hardware modifier state before processing a non-modifier keydown
+		syncModifierFlags();
 		return false; 
 	}
 	_isFlagKey = true;
@@ -490,6 +531,9 @@ static bool UnsetModifierMask(const Uint16& vkCode) {
 }
 
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
+	if (nCode < 0) {
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
 	keyboardData = (KBDLLHOOKSTRUCT *)lParam;
 	//ignore my event
 	if (keyboardData->dwExtraInfo != 0) {
@@ -498,10 +542,12 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	
 	//ignore if IME pad is open when typing Japanese/Chinese...
 	HWND hWnd = GetForegroundWindow();
-	HWND hIME = ImmGetDefaultIMEWnd(hWnd);
-	LRESULT isImeON = SendMessage(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0);
-	if (isImeON) {
-		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	HWND hIME = hWnd ? ImmGetDefaultIMEWnd(hWnd) : NULL;
+	if (hIME != NULL) {
+		DWORD_PTR isImeON = 0;
+		if (SendMessageTimeout(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0, SMTO_ABORTIFHUNG, 50, &isImeON) && isImeON) {
+			return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+		}
 	}
 	
 	//check modifier key
@@ -564,14 +610,14 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	//if is in english mode
 	if (vLanguage == 0) {
 		if (vUseMacro && vUseMacroInEnglishMode && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
-			vEnglishMode(((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) ? vKeyEventState::KeyDown : vKeyEventState::MouseDown),
+			vEnglishMode(vKeyEventState::KeyDown,
 				_keycode,
-				(_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL),
+				shouldRestoreKeyWithCaps(_keycode),
 				OTHER_CONTROL_KEY);
 
 			if (pData->code == vReplaceMaro) { //handle macro in english mode
 				handleMacro();
-				return NULL;
+				return -1;
 			}
 		}
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
@@ -579,11 +625,14 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 
 	//handle keyboard
 	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+		Uint8 capsStatus = ((_flag & MASK_SHIFT) && (_flag & MASK_CAPITAL)) ? 3
+							: ((_flag & MASK_SHIFT) ? 1
+							   : ((_flag & MASK_CAPITAL) ? 2 : 0));
 		//send event signal to Engine
 		vKeyHandleEvent(vKeyEvent::Keyboard,
 						vKeyEventState::KeyDown,
 						_keycode,
-						(_flag & MASK_SHIFT && _flag & MASK_CAPITAL) ? 0 : (_flag & MASK_SHIFT ? 1 : (_flag & MASK_CAPITAL ? 2 : 0)),
+						capsStatus,
 						OTHER_CONTROL_KEY);
 		if (pData->code == vDoNothing) { //do nothing
 			if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
@@ -633,7 +682,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 					}
 				}
 				if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
-					SendKeyCode(_keycode | ((_flag & MASK_CAPITAL) || (_flag & MASK_SHIFT) ? CAPS_MASK : 0));
+					SendKeyCode(_keycode | (shouldRestoreKeyWithCaps(_keycode) ? CAPS_MASK : 0));
 				}
 				if (pData->code == vRestoreAndStartNewSession) {
 					startNewSession();
@@ -648,6 +697,9 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 }
 
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
+	if (nCode < 0) {
+		return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
+	}
 	mouseData = (MSLLHOOKSTRUCT *)lParam;
 	switch (wParam) {
 	case WM_LBUTTONDOWN:
@@ -661,10 +713,16 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	case WM_MBUTTONUP:
 	case WM_XBUTTONUP:
 	case WM_NCXBUTTONUP:
-		//send event signal to Engine
-		vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
-		if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
-			_syncKey.clear();
+		if (vLanguage == 0) {
+			if (vUseMacro && vUseMacroInEnglishMode) {
+				vEnglishMode(vKeyEventState::MouseDown, 0, false, false);
+			}
+		} else {
+			//send event signal to Engine
+			vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
+			if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
+				_syncKey.clear();
+			}
 		}
 		break;
 	}
@@ -679,20 +737,18 @@ VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, H
 			return;
 		_languageTemp = getAppInputMethodStatus(exe, vLanguage | (vCodeTable << 1));
 		vTempOffEngine(false);
-		if (vUseSmartSwitchKey && (_languageTemp & 0x01) != vLanguage) {
-			if (_languageTemp != -1) {
-				vLanguage = _languageTemp;
-				AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
-			} else {
-				saveSmartSwitchKeyData();
-			}
-		}
 		startNewSession();
-		if (vRememberCode && (_languageTemp >> 1) != vCodeTable) { //for remember table code feature
-			if (_languageTemp != -1) {
-				AppDelegate::getInstance()->onTableCode(_languageTemp >> 1);
-			} else {
-				saveSmartSwitchKeyData();
+		if (_languageTemp == -1) {
+			saveSmartSwitchKeyData();
+		} else {
+			int targetLang = _languageTemp & 0x01;
+			int targetCode = _languageTemp >> 1;
+			if (vUseSmartSwitchKey && targetLang != vLanguage) {
+				vLanguage = targetLang;
+				AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
+			}
+			if (vRememberCode && targetCode >= 0 && targetCode <= 4 && targetCode != vCodeTable) { //for remember table code feature
+				AppDelegate::getInstance()->onTableCode(targetCode);
 			}
 		}
 		if (vSupportMetroApp && exe.compare("ApplicationFrameHost.exe") == 0) {//Metro App

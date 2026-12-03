@@ -40,75 +40,112 @@ int CF_RTF = RegisterClipboardFormat(_T("Rich Text Format"));
 int CF_HTML = RegisterClipboardFormat(_T("HTML Format"));
 int CF_OPENKEY = RegisterClipboardFormat(_T("OpenKey Format"));
 
-void OpenKeyHelper::openKey() {
-	LONG nError = RegOpenKeyEx(HKEY_CURRENT_USER, sk, NULL, KEY_ALL_ACCESS, &hKey);
-	if (nError == ERROR_FILE_NOT_FOUND) 	{
-		nError = RegCreateKeyEx(HKEY_CURRENT_USER, sk, NULL, NULL, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY, NULL, &hKey, NULL);
+static void runHiddenCommand(const wstring& commandLine) {
+	vector<wchar_t> cmdBuf(commandLine.begin(), commandLine.end());
+	cmdBuf.push_back(L'\0');
+	STARTUPINFOW si = { 0 };
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION pi = { 0 };
+	if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
 	}
-	if (nError) {
+}
+
+void OpenKeyHelper::openKey() {
+	hKey = NULL;
+	LONG nError = RegOpenKeyEx(HKEY_CURRENT_USER, sk, NULL, KEY_ALL_ACCESS, &hKey);
+	if (nError == ERROR_FILE_NOT_FOUND) {
+		nError = RegCreateKeyEx(HKEY_CURRENT_USER, sk, NULL, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
+	}
+	if (nError != ERROR_SUCCESS) {
+		hKey = NULL;
 		LOG(L"result %d\n", nError);
 	}
 }
 
 void OpenKeyHelper::setRegInt(LPCTSTR key, const int & val) {
 	openKey();
-	RegSetValueEx(hKey, key, 0, REG_DWORD, (LPBYTE)&val, sizeof(val));
-	RegCloseKey(hKey);
+	if (hKey != NULL) {
+		RegSetValueEx(hKey, key, 0, REG_DWORD, (LPBYTE)&val, sizeof(val));
+		RegCloseKey(hKey);
+		hKey = NULL;
+	}
 }
 
 int OpenKeyHelper::getRegInt(LPCTSTR key, const int & defaultValue) {
 	openKey();
 	int val = defaultValue;
-	DWORD size = sizeof(val);
-	if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, (LPBYTE)&val, &size)) {
-		val = defaultValue;
+	if (hKey != NULL) {
+		DWORD size = sizeof(val);
+		if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, (LPBYTE)&val, &size)) {
+			val = defaultValue;
+		}
+		RegCloseKey(hKey);
+		hKey = NULL;
 	}
-	RegCloseKey(hKey);
 	return val;
 }
 
 void OpenKeyHelper::setRegBinary(LPCTSTR key, const BYTE * pData, const int & size) {
 	openKey();
-	RegSetValueEx(hKey, key, 0, REG_BINARY, pData, size);
-	RegCloseKey(hKey);
+	if (hKey != NULL) {
+		RegSetValueEx(hKey, key, 0, REG_BINARY, pData, size);
+		RegCloseKey(hKey);
+		hKey = NULL;
+	}
 }
 
 BYTE * OpenKeyHelper::getRegBinary(LPCTSTR key, DWORD& outSize) {
+	outSize = 0;
 	openKey();
 	if (_regData) {
 		delete[] _regData;
 		_regData = NULL;
 	}
+	if (hKey == NULL) {
+		return NULL;
+	}
 	DWORD size = 0;
-	RegQueryValueEx(hKey, key, 0, 0, 0, &size);
-	_regData = new BYTE[size];
-	if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, _regData, &size)) {
-		delete[] _regData;
-		_regData = NULL;
+	if (ERROR_SUCCESS == RegQueryValueEx(hKey, key, 0, 0, 0, &size) && size > 0) {
+		_regData = new BYTE[size];
+		if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, _regData, &size)) {
+			delete[] _regData;
+			_regData = NULL;
+			size = 0;
+		}
+	} else {
+		size = 0;
 	}
 	outSize = size;
 	RegCloseKey(hKey);
+	hKey = NULL;
 	return _regData;
 }
 
 void OpenKeyHelper::registerRunOnStartup(const int& val) {
 	if (val) {
 		if (vRunAsAdmin) {
-			string path = wideStringToUtf8(getFullPath());
-			char buff[MAX_PATH];
-			sprintf_s(buff, "schtasks /create /sc onlogon /tn OpenKey /rl highest /tr \"%s\" /f", path.c_str());
-			WinExec(buff, SW_HIDE);
-		} else {
-			RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
 			wstring path = getFullPath();
-			RegSetValueEx(hKey, _T("OpenKey"), 0, REG_SZ, (byte*)path.c_str(), ((DWORD)path.size() + 1) * sizeof(TCHAR));
-			RegCloseKey(hKey);
+			wstring cmd = L"schtasks /create /sc onlogon /tn OpenKey /rl highest /tr \"\\\"" + path + L"\\\"\" /f";
+			runHiddenCommand(cmd);
+		} else {
+			HKEY runKey = NULL;
+			if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, 0, KEY_SET_VALUE, &runKey)) {
+				wstring path = getFullPath();
+				RegSetValueEx(runKey, _T("OpenKey"), 0, REG_SZ, (const BYTE*)path.c_str(), (DWORD)((path.size() + 1) * sizeof(TCHAR)));
+				RegCloseKey(runKey);
+			}
 		}
 	} else {
-		RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
-		RegDeleteValue(hKey, _T("OpenKey"));
-		RegCloseKey(hKey);
-		WinExec("schtasks /delete  /tn OpenKey /f", SW_HIDE);
+		HKEY runKey = NULL;
+		if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, 0, KEY_SET_VALUE, &runKey)) {
+			RegDeleteValue(runKey, _T("OpenKey"));
+			RegCloseKey(runKey);
+		}
+		runHiddenCommand(L"schtasks /delete /tn OpenKey /f");
 	}
 }
 
@@ -123,19 +160,35 @@ LPTSTR OpenKeyHelper::getExecutePath() {
 
 string& OpenKeyHelper::getFrontMostAppExecuteName() {
 	_tempWnd = GetForegroundWindow();
+	if (_tempWnd == NULL) {
+		return _unknownProgram;
+	}
+	_tempProcessId = 0;
 	GetWindowThreadProcessId(_tempWnd, &_tempProcessId);
+	if (_tempProcessId == 0) {
+		return _unknownProgram;
+	}
 	if (_tempProcessId == _cacheProcessId) {
 		return _exeNameUtf8;
 	}
 	_cacheProcessId = _tempProcessId;
-	_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
-	GetProcessImageFileName((HMODULE)_proc, _exePath, 1024);
-	CloseHandle(_proc);
+	_exePath[0] = 0;
+	_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, _tempProcessId);
+	if (_proc == NULL) {
+		_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
+	}
+	DWORD pathLen = 0;
+	if (_proc != NULL) {
+		pathLen = GetProcessImageFileName(_proc, _exePath, _countof(_exePath));
+		CloseHandle(_proc);
+		_proc = NULL;
+	}
 	
-	if (wcscmp(_exePath, _T("")) == 0) {
+	if (pathLen == 0 || wcscmp(_exePath, _T("")) == 0) {
 		return _unknownProgram;
 	}
-	_exeName = _tcsrchr(_exePath, '\\') + 1;
+	LPCTSTR lastSlash = _tcsrchr(_exePath, '\\');
+	_exeName = (lastSlash != NULL) ? (lastSlash + 1) : _exePath;
 	if (wcscmp(_exeName, _T("OpenKey64.exe")) == 0 ||
 		wcscmp(_exeName, _T("OpenKey32.exe")) == 0 || 
 		wcscmp(_exeName, _T("explorer.exe")) == 0) {
@@ -157,7 +210,7 @@ string & OpenKeyHelper::getLastAppExecuteName() {
 
 wstring OpenKeyHelper::getFullPath() {
 	HMODULE hModule = GetModuleHandle(NULL);
-	TCHAR path[MAX_PATH];
+	TCHAR path[MAX_PATH] = { 0 };
 	GetModuleFileName(hModule, path, MAX_PATH);
 	wstring rs(path);
 	return rs;
@@ -169,88 +222,128 @@ wstring OpenKeyHelper::getClipboardText(const int& type) {
 		return _T("");
 	}
 
-	// Get handle of clipboard object for ANSI text
+	wstring text;
 	HANDLE hData = GetClipboardData(type);
-	if (hData == nullptr) {
-		return _T("");
+	if (hData != nullptr) {
+		wchar_t * pszText = static_cast<wchar_t*>(GlobalLock(hData));
+		if (pszText != nullptr) {
+			text = pszText;
+			GlobalUnlock(hData);
+		}
 	}
 
-	// Lock the handle to get the actual text pointer
-	wchar_t * pszText = static_cast<wchar_t*>(GlobalLock(hData));
-	if (pszText == nullptr) {
-		return _T("");
-	}
-
-	// Save text in a string class instance
-	wstring text(pszText);
-	
-	// Release the lock
-	GlobalUnlock(hData);
-
-	// Release the clipboard
+	// Always release the clipboard
 	CloseClipboard();
 	
 	return text;
 }
 
 void OpenKeyHelper::setClipboardText(LPCTSTR data, const int & len, const int& type) {
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, len * sizeof(WCHAR));
-	memcpy(GlobalLock(hMem), data, len * sizeof(WCHAR));
+	if (data == NULL || len <= 0) {
+		return;
+	}
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)len * sizeof(WCHAR));
+	if (hMem == NULL) {
+		return;
+	}
+	LPVOID locked = GlobalLock(hMem);
+	if (locked == NULL) {
+		GlobalFree(hMem);
+		return;
+	}
+	memcpy(locked, data, (SIZE_T)len * sizeof(WCHAR));
 	GlobalUnlock(hMem);
-	OpenClipboard(0);
+	if (!OpenClipboard(0)) {
+		GlobalFree(hMem);
+		return;
+	}
 	EmptyClipboard();
-	SetClipboardData(type, hMem);
+	if (SetClipboardData(type, hMem) == NULL) {
+		GlobalFree(hMem);
+	}
 	CloseClipboard();
 }
 
 bool OpenKeyHelper::quickConvert() {
 	//read data from clipboard
-	//support Unicode raw string, Rich Text Format and HTML
-
+	//support Unicode raw string and HTML
 	if (!OpenClipboard(nullptr)) {
 		return false;
 	}
 
-	string dataHTML, dataRTF;
+	string dataHTML;
 	wstring dataUnicode;
-
-	char* pHTML = 0, pRTF = 0;
-	wchar_t* pUnicode = 0;
+	bool hasHTML = false;
+	bool hasUnicode = false;
 
 	//HTML
 	HANDLE hData = GetClipboardData(CF_HTML);
 	if (hData) {
-		pHTML = static_cast<char*>(GlobalLock(hData));
-		GlobalUnlock(hData);
+		char* pHTML = static_cast<char*>(GlobalLock(hData));
+		if (pHTML) {
+			dataHTML = pHTML;
+			hasHTML = true;
+			GlobalUnlock(hData);
+		}
 	}
-	if (pHTML) {
-		dataHTML = pHTML;
+	if (hasHTML) {
 		dataHTML = convertUtil(dataHTML);
 	}
 
 	//UNICODE
 	hData = GetClipboardData(CF_UNICODETEXT);
 	if (hData) {
-		pUnicode = static_cast<wchar_t*>(GlobalLock(hData));
-		GlobalUnlock(hData);
+		wchar_t* pUnicode = static_cast<wchar_t*>(GlobalLock(hData));
+		if (pUnicode) {
+			dataUnicode = pUnicode;
+			hasUnicode = true;
+			GlobalUnlock(hData);
+		}
 	}
-	if (pUnicode) {
-		dataUnicode = pUnicode;
+	if (hasUnicode) {
 		dataUnicode = utf8ToWideString(convertUtil(wideStringToUtf8(dataUnicode)));
 	}
 
-	OpenClipboard(0);
+	if (!hasHTML && !hasUnicode) {
+		CloseClipboard();
+		return false;
+	}
+
 	EmptyClipboard();
 
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (int)(dataHTML.size() + 1) * sizeof(char));
-	memcpy(GlobalLock(hMem), dataHTML.c_str(), (int)(dataHTML.size() + 1) * sizeof(char));
-	GlobalUnlock(hMem);
-	SetClipboardData(CF_HTML, hMem);
+	if (hasHTML) {
+		SIZE_T htmlBytes = (dataHTML.size() + 1) * sizeof(char);
+		HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, htmlBytes);
+		if (hMem != NULL) {
+			LPVOID locked = GlobalLock(hMem);
+			if (locked != NULL) {
+				memcpy(locked, dataHTML.c_str(), htmlBytes);
+				GlobalUnlock(hMem);
+				if (SetClipboardData(CF_HTML, hMem) == NULL) {
+					GlobalFree(hMem);
+				}
+			} else {
+				GlobalFree(hMem);
+			}
+		}
+	}
 
-	hMem = GlobalAlloc(GMEM_MOVEABLE, (int)(dataUnicode.size() + 1) * sizeof(wchar_t));
-	memcpy(GlobalLock(hMem), dataUnicode.c_str(), (int)(dataUnicode.size() + 1) * sizeof(wchar_t));
-	GlobalUnlock(hMem);
-	SetClipboardData(CF_UNICODETEXT, hMem);
+	if (hasUnicode) {
+		SIZE_T uniBytes = (dataUnicode.size() + 1) * sizeof(wchar_t);
+		HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, uniBytes);
+		if (hMem != NULL) {
+			LPVOID locked = GlobalLock(hMem);
+			if (locked != NULL) {
+				memcpy(locked, dataUnicode.c_str(), uniBytes);
+				GlobalUnlock(hMem);
+				if (SetClipboardData(CF_UNICODETEXT, hMem) == NULL) {
+					GlobalFree(hMem);
+				}
+			} else {
+				GlobalFree(hMem);
+			}
+		}
+	}
 
 	CloseClipboard();
 	return true;
@@ -295,35 +388,26 @@ DWORD OpenKeyHelper::getVersionNumber() {
 wstring OpenKeyHelper::getVersionString() {
 	TCHAR versionBuffer[MAX_PATH];
 	DWORD ver = getVersionNumber();
-	wsprintfW(versionBuffer, _T("%d.%d.%d"), ver & 0xFF, (ver>>8) & 0xFF, (ver >> 16) & 0xFF);
+	swprintf_s(versionBuffer, _countof(versionBuffer), _T("%d.%d.%d"), ver & 0xFF, (ver>>8) & 0xFF, (ver >> 16) & 0xFF);
 	return wstring(versionBuffer);
-
-	// get the filename of the executable containing the version resource
-	TCHAR szFilename[MAX_PATH + 1] = { 0 };
-	if (GetModuleFileName(NULL, szFilename, MAX_PATH) == 0) { 
-		return _T("");
-	}
 }
 
 wstring OpenKeyHelper::getContentOfUrl(LPCTSTR url){
-	WCHAR path[MAX_PATH];
-	GetTempPath2(MAX_PATH, path);
-	wsprintf(path, TEXT("%s\\_OpenKey.tempf"), path);
-	HRESULT res = URLDownloadToFile(NULL, url, path, 0, NULL);
+	WCHAR tempDir[MAX_PATH] = { 0 };
+	WCHAR tempFile[MAX_PATH + 32] = { 0 };
+	if (GetTempPathW(MAX_PATH, tempDir) == 0) {
+		return L"";
+	}
+	swprintf_s(tempFile, _countof(tempFile), L"%s_OpenKey.tempf", tempDir);
+	HRESULT res = URLDownloadToFile(NULL, url, tempFile, 0, NULL);
 	
 	if (res == S_OK) {
-		std::wifstream t(path);
+		std::wifstream t(tempFile);
 		std::wstringstream buffer;
 		buffer << t.rdbuf();
 		t.close();
-		DeleteFile(path);
+		DeleteFile(tempFile);
 		return buffer.str();
-	} else if (res == E_OUTOFMEMORY) {
-		
-	} else if (res == INET_E_DOWNLOAD_FAILURE) {
-		
-	} else {
-		
 	}
 	return L"";
 }

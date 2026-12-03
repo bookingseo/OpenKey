@@ -74,11 +74,11 @@ void AppDelegate::checkUpdate() {
 			MB_ICONEXCLAMATION | MB_YESNO
 		);
 		if (msgboxID == IDYES) {
-			//Call OpenKeyUpdate
-			WCHAR path[MAX_PATH];
-			GetCurrentDirectory(MAX_PATH, path);
-			wsprintf(path, TEXT("%s\\OpenKeyUpdate.exe"), path);
-			ShellExecute(0, L"", path, 0, 0, SW_SHOWNORMAL);
+			//Call OpenKeyUpdate from the application directory
+			wstring fullPath = OpenKeyHelper::getFullPath();
+			size_t slashPos = fullPath.find_last_of(L"\\/");
+			wstring updatePath = (slashPos != wstring::npos) ? fullPath.substr(0, slashPos + 1) + L"OpenKeyUpdate.exe" : L"OpenKeyUpdate.exe";
+			ShellExecute(0, L"", updatePath.c_str(), 0, 0, SW_SHOWNORMAL);
 			AppDelegate::getInstance()->onOpenKeyExit();
 		}
 
@@ -277,6 +277,7 @@ void AppDelegate::onInputType(const int & type) {
 
 void AppDelegate::onTableCode(const int & code) {
 	APP_SET_DATA(vCodeTable, code);
+	onTableCodeChange();
 	if (mainDialog) {
 		mainDialog->fillData();
 	}

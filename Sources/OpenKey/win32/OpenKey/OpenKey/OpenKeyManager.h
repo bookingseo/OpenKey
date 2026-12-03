@@ -20,8 +20,9 @@ public:
 	static vector<LPCTSTR>& getInputType();
 	static vector<LPCTSTR>& getTableCode();
 
-	static void initEngine();
-	static void freeEngine();
+		static void initEngine();
+		static void freeEngine();
+		static void reinitHooks();
 
 	static bool checkUpdate(string& newVersion);
 
